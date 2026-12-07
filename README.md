@@ -755,7 +755,7 @@ Scutum is designed to be a sustainable project. It is **free for personal use, a
 
 ## 🛡️ Supply Chain Security (CRA Compliance)
 
-In accordance with the **EU Cyber Resilience Act (CRA)**, Scutum provides full transparency into its software supply chain. Every release includes a cryptographically verifiable **Software Bill of Materials (SBOM)** to ensure components are auditable and secure.
+In accordance with the **EU Cyber Resilience Act (CRA)**, Scutum provides full transparency into its software supply chain. Every release image carries a **Software Bill of Materials (SBOM)** and a Sigstore-backed **build-provenance attestation** (`gh attestation verify oci://ghcr.io/sovforge/scutum:latest --repo Sovforge/Scutum`).
 
 ### SBOM Validation
 You can extract and audit the components within the Scutum image using Syft:
@@ -768,7 +768,7 @@ syft ghcr.io/Sovforge/scutum:latest
 syft ghcr.io/Sovforge/scutum:latest -o cyclonedx-json > scutum-sbom.json
 ```
 
-Official images are also scanned for vulnerabilities. You can perform a local scan using `grype`:
+Official images are scanned for vulnerabilities with grype: on every release, where a critical vulnerability with an available fix blocks the release, and again every week against `latest`. Findings are published in the repository's **Security** tab. You can run the same scan locally:
 ```bash
 grype ghcr.io/Sovforge/scutum:latest
 ```
