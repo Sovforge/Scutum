@@ -152,21 +152,42 @@ docker run -d \
   ghcr.io/Sovforge/scutum:latest
 ```
 
-The agent will start. Note its **node address** (`host:port`) from the logs — you'll need it when registering the node in the hub UI.
+Open the agent's setup wizard at `https://<laptop-ip>:8081`. Leave it on the **Mesh** step for now — it needs values from the hub.
 
 ---
 
-### 3. Register & Approve the Node (UI)
+### 3. Collect the hub's join details (Hub UI)
 
-* Open the **Scutum UI** on your VPS
-* Navigate to **Nodes** → **Add Node**
-* Enter the agent's address as `<laptop-ip>:8081` and approve it
+* Open the **Scutum UI** on your VPS and go to **Nodes** → **Enroll peer**
+* Copy **This hub's public key**, the hub endpoint shown under it (`<your-vps-ip>:51820`), and the **Hub proxy key**
 
 ---
 
-### 4. Verify the Mesh
+### 4. Finish the Remote's setup wizard (Laptop)
 
-Within minutes, both nodes should appear connected in the UI and begin routing traffic through an encrypted WireGuard mesh.
+* Choose **Node role: Remote**
+* **Mesh IP address**: a free address on the hub's subnet, for example `10.100.5.2/24`
+* **Hub endpoint**, **Hub public key** and **Hub proxy key**: paste the values from step 3
+* **Hub allowed IPs**: the hub's mesh subnet, for example `10.100.5.0/24`
+* Click **Connect to hub**. The summary page shows this node's **WireGuard public key** — copy it
+
+---
+
+### 5. Enroll the Remote on the hub (Hub UI)
+
+Back in **Nodes** → **Enroll peer**, fill in:
+
+* **Remote node's public key**: the key from step 4
+* **Remote node's endpoint**: `<laptop-ip>:51820`. A Remote picks a random WireGuard port and only dials out, so this is just a starting value — the hub learns the real endpoint from the Remote's first handshake
+* **Allowed IPs**: the Remote's mesh IP as a single host, for example `10.100.5.2/32`
+
+Click **Enroll peer**. Nodes are trusted as soon as you enroll them. If you turn on **Require approval for new nodes** under **Settings → General → Node Defaults**, new nodes start as *pending* and need an extra **Approve** click.
+
+---
+
+### 6. Verify the Mesh
+
+Within a minute the Remote completes a WireGuard handshake with the hub and shows as connected on the **Nodes** page.
 
 ---
 
@@ -340,7 +361,7 @@ It is a single statically-linked binary designed for engineers who want to manag
 - **Mesh**: The WireGuard-based encrypted overlay connecting all nodes.
 - **Store**: The encrypted state engine (SQLite/Postgres) residing within your perimeter.
 - **Agent**: The background process on each node that reconciles workloads.
-- **Enrollment**: Nodes are admitted by **manual approval only**. A Remote generates a node ID on first start; an admin approves it via the UI before any mesh keys are issued. No node is ever auto-trusted.
+- **Enrollment**: Nodes are admitted **manually only**. An admin enrolls each Remote on the hub with its WireGuard public key; the hub assigns the node ID (a UUID) at that point. With **Require approval** on, enrolled nodes also wait for an explicit approval. Nodes are never auto-discovered or auto-trusted.
 
 ## 🏗️ Architecture
 
