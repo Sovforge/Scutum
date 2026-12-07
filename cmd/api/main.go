@@ -152,7 +152,8 @@ func main() {
 	}
 
 	isLeader := false
-	if complete, _ := db.IsSetupComplete(ctx); complete {
+	setupCompleteAtStart, _ := db.IsSetupComplete(ctx)
+	if setupCompleteAtStart {
 		acquired, err := db.AcquireHubLease(ctx, holderID, leaseTTL)
 		if err != nil {
 			logger.Error("hub lease acquisition error, continuing as follower", "error", err)
@@ -200,7 +201,6 @@ func main() {
 			logger.Info("another hub instance holds the leader lease; running as follower (API-only)")
 		}
 	}
-	_ = isLeader // used to gate wg-specific tasks if needed in the future
 
 	// --- TLS Configuration ---
 	certFile := os.Getenv("CERT_FILE")
@@ -642,6 +642,44 @@ func main() {
 	// and, over the HMAC-signed hub-to-node channel, on every other node.
 	apiMux.Handle("POST /network/policy/apply", require("network", "write", networkPolicyCtrl.HandleApplyLocal))
 
+	// Direct edge-to-edge mesh. The hub pushes each edge the other edges'
+	// public endpoints; edges peer with each other directly and fall back to
+	// the hub relay when the direct path fails. Both halves run on every
+	// install and check the install type themselves, since setup can finish
+	// after startup.
+	isFollower := setupCompleteAtStart && !isLeader
+	meshPusher := handlers.NewMeshPusher(db,
+		func(ctx context.Context) bool {
+			it, err := db.GetInstallType(ctx)
+			return err == nil && it == store.InstallHub && !isFollower
+		},
+		func() (map[string]string, error) { return utils.GetPeerEndpoints("wg0") },
+	)
+	meshPusher.Start(ctx, 30*time.Second)
+	handlers.SetMeshPolicyHook(meshPusher.Trigger)
+	meshReconciler := sync.NewMeshReconciler(sync.MeshConfig{
+		IfaceName: "wg0",
+		SelfKey: func() string {
+			out, err := utils.DefaultCommandRunner.Output("wg", "show", "wg0", "public-key")
+			if err != nil {
+				return ""
+			}
+			return strings.TrimSpace(string(out))
+		},
+	}, wgChecker)
+	meshReconciler.Start(ctx, 30*time.Second)
+	meshEdgeCtrl := handlers.NewMeshEdgeHandler(func(ctx context.Context) ([]byte, error) {
+		return db.GetSecret(ctx, "hub_hmac_key")
+	}, meshReconciler)
+	apiMux.Handle("POST /mesh/peers", require("network", "write", meshEdgeCtrl.HandleApply))
+	apiMux.Handle("GET /mesh/status", require("network", "read", func(w http.ResponseWriter, r *http.Request) {
+		if it, err := db.GetInstallType(r.Context()); err == nil && it == store.InstallHub {
+			meshPusher.HandleStatus(w, r)
+			return
+		}
+		meshEdgeCtrl.HandleStatus(w, r)
+	}))
+
 	// Plugin management
 	apiMux.Handle("POST /plugins/load", require("plugins", "admin", pluginCtrl.HandleLoad))
 	apiMux.Handle("POST /plugins/upload", require("plugins", "admin", pluginCtrl.HandleUpload))
@@ -668,7 +706,7 @@ func main() {
 	apiMux.Handle("GET /kubernetes/{ns}/pods/{name}/metrics-scrape", require("kubernetes", "read", kubernetesCtrl.HandlePodMetricsScrape))
 
 	// Sync (push config to edges)
-	syncCtrl := handlers.NewSyncHandler(db, pusher, clientTLSConfig)
+	syncCtrl := handlers.NewSyncHandler(db, pusher, meshPusher, clientTLSConfig)
 	apiMux.Handle("POST /sync/push", require("sync", "write", syncCtrl.HandlePush))
 	apiMux.Handle("POST /sync/register-edge", require("sync", "admin", syncCtrl.HandleRegisterEdge))
 
