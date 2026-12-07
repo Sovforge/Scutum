@@ -367,8 +367,8 @@ function Setup() {
           <h2 className={styles.stepHeading}>Welcome to Scutum</h2>
           <p className={styles.stepDesc}>
             This wizard configures your Scutum control node. It runs once. Scutum forms a fully
-            encrypted P2P mesh across your infrastructure — no SaaS control plane, no relays, no
-            telemetry.
+            encrypted P2P mesh across your infrastructure — no SaaS control plane, no third-party
+            relays, no telemetry.
           </p>
           <Callout variant="info">
             Scutum uses <strong>manual peer enrollment only</strong> — nodes are never
