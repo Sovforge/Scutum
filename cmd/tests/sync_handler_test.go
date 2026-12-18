@@ -32,6 +32,13 @@ func newSyncTestStore(t *testing.T) *store.Store {
 }
 
 func newSyncHandler(t *testing.T) (*handlers.SyncHandler, *sync.Pusher) {
+	h, pusher, _, _ := newSyncHandlerWithMesh(t, nil)
+	return h, pusher
+}
+
+// newSyncHandlerWithMesh wires a MeshPusher whose deliveries go to post
+// (nil means every delivery succeeds) and whose live endpoints are endpoints.
+func newSyncHandlerWithMesh(t *testing.T, endpoints map[string]string) (*handlers.SyncHandler, *sync.Pusher, *store.Store, *[]string) {
 	t.Helper()
 	utils.InitLogger(0, false)
 	s := newSyncTestStore(t)
@@ -39,9 +46,19 @@ func newSyncHandler(t *testing.T) (*handlers.SyncHandler, *sync.Pusher) {
 	if err != nil {
 		t.Fatalf("NewHMACKey: %v", err)
 	}
+	handlers.SetProxyHMACKey(hmacKey)
+	t.Cleanup(func() { handlers.SetProxyHMACKey(nil) })
 	pusher := sync.NewPusher(sync.PushConfig{HMACKey: hmacKey})
 	t.Cleanup(pusher.Stop)
-	return handlers.NewSyncHandler(s, pusher, nil), pusher
+	mesh := handlers.NewMeshPusher(s,
+		func(context.Context) bool { return true },
+		func() (map[string]string, error) { return endpoints, nil })
+	var delivered []string
+	mesh.SetPoster(func(_ context.Context, n store.NodeRecord, _ []byte) error {
+		delivered = append(delivered, n.ID)
+		return nil
+	})
+	return handlers.NewSyncHandler(s, pusher, mesh, nil), pusher, s, &delivered
 }
 
 // --- HandleRegisterEdge ---
@@ -185,28 +202,10 @@ func TestHandlePushResponseShape(t *testing.T) {
 }
 
 func TestHandlePushWithEdge(t *testing.T) {
-	// Register a mock edge server that returns 200.
-	edgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer edgeSrv.Close()
-
-	h, pusher := newSyncHandler(t)
-
-	// Register the edge.
-	body, _ := json.Marshal(map[string]string{
-		"node_id": "live-edge",
-		"url":     edgeSrv.URL + "/sync",
-	})
-	regReq := httptest.NewRequest(http.MethodPost, "/sync/register-edge", bytes.NewReader(body))
-	regW := httptest.NewRecorder()
-	h.HandleRegisterEdge(regW, regReq)
-	if regW.Code != http.StatusOK {
-		t.Fatalf("register: expected 200, got %d", regW.Code)
-	}
-
-	if pusher.EdgeCount() != 1 {
-		t.Fatalf("expected 1 edge registered")
+	h, _, s, delivered := newSyncHandlerWithMesh(t, nil)
+	ctx := context.Background()
+	if err := s.CreateNode(ctx, store.NodeRecord{ID: "edge-1", Name: "edge-1", Type: "remote", Address: "10.0.0.2:8081", PublicKey: "pk1=", Status: "approved"}); err != nil {
+		t.Fatalf("CreateNode: %v", err)
 	}
 
 	pushReq := httptest.NewRequest(http.MethodPost, "/sync/push", nil)
@@ -216,10 +215,12 @@ func TestHandlePushWithEdge(t *testing.T) {
 	if pushW.Code != http.StatusOK {
 		t.Fatalf("push: expected 200, got %d: %s", pushW.Code, pushW.Body.String())
 	}
-
 	var resp map[string]int
 	json.NewDecoder(pushW.Body).Decode(&resp)
-	if resp["total"] != 1 {
-		t.Errorf("expected total=1, got %d", resp["total"])
+	if resp["total"] != 1 || resp["success"] != 1 {
+		t.Errorf("expected 1 successful push, got %v", resp)
+	}
+	if len(*delivered) != 1 || (*delivered)[0] != "edge-1" {
+		t.Errorf("expected delivery to edge-1, got %v", *delivered)
 	}
 }
