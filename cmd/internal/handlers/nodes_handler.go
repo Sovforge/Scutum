@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"scutum/cmd/internal/store"
+	"scutum/cmd/internal/webhooks"
 
 	"github.com/google/uuid"
 )
@@ -95,6 +96,9 @@ func (h *NodeHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 
 	base := NewBaseHandler(nil)
 	base.Audit("NODE_CREATED", r, "node_id", node.ID, "node_name", node.Name, "status", status)
+	if status == "approved" {
+		emitNodeEnrolled(node)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -120,7 +124,16 @@ func (h *NodeHandler) HandleApprove(w http.ResponseWriter, r *http.Request) {
 	}
 	base := NewBaseHandler(nil)
 	base.Audit("NODE_APPROVED", r, "node_id", id)
+	if node, err := h.store.GetNode(r.Context(), id); err == nil {
+		emitNodeEnrolled(node)
+	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func emitNodeEnrolled(n store.NodeRecord) {
+	emitWebhook(webhooks.EventNodeEnrolled, map[string]any{
+		"node_id": n.ID, "node_name": n.Name, "node_type": n.Type, "address": n.Address,
+	})
 }
 
 // HandleReject discards a pending node enrollment. Unlike disabling an
