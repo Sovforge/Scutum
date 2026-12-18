@@ -119,7 +119,7 @@ docker run -d \
   --health-timeout 5s \
   --health-start-period 10s \
   --health-retries 3 \
-  ghcr.io/Sovforge/scutum:latest
+  ghcr.io/sovforge/scutum:latest
 ```
 
 Open the UI in your browser (accept the self-signed cert warning):
@@ -149,7 +149,7 @@ docker run -d \
   -e PORT=8081 \
   -e CERT_FILE=/secrets/server.crt \
   -e KEY_FILE=/secrets/server.key \
-  ghcr.io/Sovforge/scutum:latest
+  ghcr.io/sovforge/scutum:latest
 ```
 
 The agent will start. Note its **node address** (`host:port`) from the logs — you'll need it when registering the node in the hub UI.
@@ -762,15 +762,15 @@ You can extract and audit the components within the Scutum image using Syft:
 
 ```bash
 # Generate a human-readable list of dependencies
-syft ghcr.io/Sovforge/scutum:latest
+syft ghcr.io/sovforge/scutum:latest
 
 # Export SBOM in CycloneDX format for compliance tools
-syft ghcr.io/Sovforge/scutum:latest -o cyclonedx-json > scutum-sbom.json
+syft ghcr.io/sovforge/scutum:latest -o cyclonedx-json > scutum-sbom.json
 ```
 
 Official images are also scanned for vulnerabilities. You can perform a local scan using `grype`:
 ```bash
-grype ghcr.io/Sovforge/scutum:latest
+grype ghcr.io/sovforge/scutum:latest
 ```
 
 ---
