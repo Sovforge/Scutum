@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -137,9 +136,38 @@ func main() {
 		}
 	}
 
+	// --- Webhooks ---
+	dispatcher := webhooks.NewDispatcher(db)
+	dispatcher.Start(ctx)
+	handlers.SetWebhookSender(dispatcher)
+	utils.SetAuditHook(func(e utils.AuditEntry) {
+		if webhooks.IsCriticalAuditAction(e.Action) {
+			dispatcher.Send(webhooks.Event{Type: webhooks.EventAuditCritical, Timestamp: e.Time, Payload: map[string]any{
+				"action": e.Action, "outcome": e.Outcome, "actor": e.Actor, "actor_id": e.ActorID,
+				"client_ip": e.ClientIP, "path": e.Path, "details": e.Extra,
+			}})
+		}
+	})
+
 	wgChecker := &sync.DefaultWGChecker{Runner: sync.ContextRunner{Fn: utils.DefaultCommandRunner.Output}}
 	healer := sync.NewHealer(sync.HealerConfig{
 		Interval: healerInterval,
+		OnPeerStateChange: func(p sync.WGPeer, online bool) {
+			event := webhooks.EventNodeOffline
+			if online {
+				event = webhooks.EventNodeOnline
+			}
+			dispatcher.Send(webhooks.Event{Type: event, Payload: map[string]any{
+				"node_id": p.NodeID, "public_key": p.PublicKey, "endpoint": p.Endpoint,
+			}})
+		},
+		OnServiceRestart: func(service string, err error) {
+			payload := map[string]any{"service": service, "success": err == nil}
+			if err != nil {
+				payload["error"] = err.Error()
+			}
+			dispatcher.Send(webhooks.Event{Type: webhooks.EventHealerRestart, Payload: payload})
+		},
 	}, wgChecker)
 	defer healer.Stop()
 	healer.Start(ctx)
@@ -443,8 +471,6 @@ func main() {
 	webhookCtrl := handlers.NewWebhookHandler(db)
 	scimCtrl := handlers.NewSCIMHandler(db)
 	auditFwdCtrl := handlers.NewAuditForwarderHandler(db)
-	dispatcher := webhooks.NewDispatcher(db)
-	dispatcher.Start(ctx)
 	go handlers.RunForwarder(ctx, db)
 	utils.SetObsSink(db)
 	setupCtrl := handlers.NewSetupHandler(db, filepath.Join(secretsDir, "kms.toml"), func(newProvider kms.Provider) {
@@ -504,7 +530,9 @@ func main() {
 	// Nodes
 	apiMux.Handle("GET /nodes", require("nodes", "read", nodeCtrl.HandleList))
 	apiMux.Handle("GET /nodes/{id}", require("nodes", "read", nodeCtrl.HandleGet))
-	apiMux.Handle("POST /nodes", require("nodes", "write", nodeCtrl.HandleCreate))
+	// Creating a node can register it as approved directly (when approval isn't
+	// required), so it needs the same permission as approving one.
+	apiMux.Handle("POST /nodes", require("nodes", "admin", nodeCtrl.HandleCreate))
 	apiMux.Handle("DELETE /nodes/{id}", require("nodes", "admin", nodeCtrl.HandleDelete))
 	apiMux.Handle("POST /nodes/{id}/approve", require("nodes", "admin", nodeCtrl.HandleApprove))
 	apiMux.Handle("POST /nodes/{id}/reject", require("nodes", "admin", nodeCtrl.HandleReject))
@@ -832,7 +860,7 @@ func main() {
 					}
 					logger.Warn("certificate expiring soon", "role", c.Role, "subject", c.Subject, "days_remaining", c.DaysRemaining)
 					dispatcher.Send(webhooks.Event{
-						Type:      "certificate.expiring",
+						Type:      webhooks.EventCertExpiring,
 						Timestamp: time.Now(),
 						Payload: map[string]any{
 							"role":           c.Role,
@@ -1038,26 +1066,32 @@ func main() {
 }
 
 func initLogger() *utils.Logger {
-	level := slog.LevelInfo
-	if os.Getenv("LOG_LEVEL") == "debug" {
-		level = slog.LevelDebug
-	}
+	level, levelErr := utils.ParseLogLevel(os.Getenv("LOG_LEVEL"))
 	auditEnabled := os.Getenv("AUDIT_ENABLED") == "true"
-	return utils.InitLogger(level, auditEnabled)
+	l := utils.InitLogger(level, auditEnabled)
+	if levelErr != nil {
+		l.Warn("invalid LOG_LEVEL, using info", "error", levelErr)
+	}
+	return l
 }
 
+// getDataDir and getSecretsDir default to directories next to where Scutum is
+// started. Releases up to v0.1.0 defaulted to ../data and ../secrets; an
+// install that still has those and no ./data or ./secrets keeps using them.
 func getDataDir() string {
-	if dir := os.Getenv("DATA_DIR"); dir != "" {
-		return dir
+	dir, legacy := utils.ResolveDir(os.Getenv("DATA_DIR"), "./data", "../data")
+	if legacy {
+		logger.Warn("using legacy data directory ../data; set DATA_DIR to keep this location, or move it to ./data", "dir", dir)
 	}
-	return "../data"
+	return dir
 }
 
 func getSecretsDir() string {
-	if dir := os.Getenv("SECRETS_DIR"); dir != "" {
-		return dir
+	dir, legacy := utils.ResolveDir(os.Getenv("SECRETS_DIR"), "./secrets", "../secrets")
+	if legacy {
+		logger.Warn("using legacy secrets directory ../secrets; set SECRETS_DIR to keep this location, or move it to ./secrets", "dir", dir)
 	}
-	return "../secrets"
+	return dir
 }
 
 func initKMS(ctx context.Context, secretsDir string) (kms.Provider, error) {
@@ -1207,6 +1241,7 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 				nodeID := node.ID        // capture for closure
 				pubKey := node.PublicKey // capture for closure
 				healer.AddPeer(sync.WGPeer{
+					NodeID:     nodeID,
 					IfaceName:  "wg0",
 					PublicKey:  pubKey,
 					Endpoint:   p.Endpoint,
@@ -1383,7 +1418,12 @@ func tracingMiddleware(l *utils.Logger, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		traceID := utils.NewTraceID()
+		// Continue the caller's trace (e.g. the hub relaying to this node)
+		// when it sent a valid W3C traceparent; otherwise start a new one.
+		traceID, parentSpanID, ok := utils.ParseTraceparent(r.Header.Get(utils.TraceparentHeader))
+		if !ok {
+			traceID, parentSpanID = utils.NewTraceID(), ""
+		}
 		spanID := utils.NewSpanID()
 		ctx := utils.WithTraceContext(r.Context(), traceID, spanID)
 		start := time.Now()
@@ -1397,16 +1437,17 @@ func tracingMiddleware(l *utils.Logger, next http.Handler) http.Handler {
 			errMsg = fmt.Sprintf("HTTP %d", rw.statusCode)
 		}
 		utils.AppendSpan(utils.TraceEntry{
-			TraceID:    traceID,
-			SpanID:     spanID,
-			Name:       r.Method + " " + r.URL.Path,
-			Service:    "scutum",
-			Kind:       "server",
-			Time:       start,
-			DurationMs: elapsed.Milliseconds(),
-			Status:     status,
-			Error:      errMsg,
-			Source:     "internal",
+			TraceID:      traceID,
+			SpanID:       spanID,
+			ParentSpanID: parentSpanID,
+			Name:         r.Method + " " + r.URL.Path,
+			Service:      "scutum",
+			Kind:         "server",
+			Time:         start,
+			DurationMs:   elapsed.Milliseconds(),
+			Status:       status,
+			Error:        errMsg,
+			Source:       "internal",
 			Attributes: map[string]string{
 				"http.method":      r.Method,
 				"http.route":       r.URL.Path,
