@@ -137,9 +137,38 @@ func main() {
 		}
 	}
 
+	// --- Webhooks ---
+	dispatcher := webhooks.NewDispatcher(db)
+	dispatcher.Start(ctx)
+	handlers.SetWebhookSender(dispatcher)
+	utils.SetAuditHook(func(e utils.AuditEntry) {
+		if webhooks.IsCriticalAuditAction(e.Action) {
+			dispatcher.Send(webhooks.Event{Type: webhooks.EventAuditCritical, Timestamp: e.Time, Payload: map[string]any{
+				"action": e.Action, "outcome": e.Outcome, "actor": e.Actor, "actor_id": e.ActorID,
+				"client_ip": e.ClientIP, "path": e.Path, "details": e.Extra,
+			}})
+		}
+	})
+
 	wgChecker := &sync.DefaultWGChecker{Runner: sync.ContextRunner{Fn: utils.DefaultCommandRunner.Output}}
 	healer := sync.NewHealer(sync.HealerConfig{
 		Interval: healerInterval,
+		OnPeerStateChange: func(p sync.WGPeer, online bool) {
+			event := webhooks.EventNodeOffline
+			if online {
+				event = webhooks.EventNodeOnline
+			}
+			dispatcher.Send(webhooks.Event{Type: event, Payload: map[string]any{
+				"node_id": p.NodeID, "public_key": p.PublicKey, "endpoint": p.Endpoint,
+			}})
+		},
+		OnServiceRestart: func(service string, err error) {
+			payload := map[string]any{"service": service, "success": err == nil}
+			if err != nil {
+				payload["error"] = err.Error()
+			}
+			dispatcher.Send(webhooks.Event{Type: webhooks.EventHealerRestart, Payload: payload})
+		},
 	}, wgChecker)
 	defer healer.Stop()
 	healer.Start(ctx)
@@ -436,8 +465,6 @@ func main() {
 	webhookCtrl := handlers.NewWebhookHandler(db)
 	scimCtrl := handlers.NewSCIMHandler(db)
 	auditFwdCtrl := handlers.NewAuditForwarderHandler(db)
-	dispatcher := webhooks.NewDispatcher(db)
-	dispatcher.Start(ctx)
 	go handlers.RunForwarder(ctx, db)
 	utils.SetObsSink(db)
 	setupCtrl := handlers.NewSetupHandler(db, filepath.Join(secretsDir, "kms.toml"), func(newProvider kms.Provider) {
@@ -825,7 +852,7 @@ func main() {
 					}
 					logger.Warn("certificate expiring soon", "role", c.Role, "subject", c.Subject, "days_remaining", c.DaysRemaining)
 					dispatcher.Send(webhooks.Event{
-						Type:      "certificate.expiring",
+						Type:      webhooks.EventCertExpiring,
 						Timestamp: time.Now(),
 						Payload: map[string]any{
 							"role":           c.Role,
@@ -1200,6 +1227,7 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 				nodeID := node.ID        // capture for closure
 				pubKey := node.PublicKey // capture for closure
 				healer.AddPeer(sync.WGPeer{
+					NodeID:     nodeID,
 					IfaceName:  "wg0",
 					PublicKey:  pubKey,
 					Endpoint:   p.Endpoint,
