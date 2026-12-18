@@ -489,12 +489,12 @@ func (c *DefaultWGChecker) PeerHandshakeAge(ctx context.Context, ifaceName, publ
 func (c *DefaultWGChecker) ReAddPeer(ctx context.Context, peer WGPeer) error {
 	// Remove first (ignore error — peer may not exist).
 	c.Runner.Output(ctx, "wg", "set", peer.IfaceName, "peer", peer.PublicKey, "remove")
-	_, err := c.Runner.Output(ctx, "wg", "set", peer.IfaceName,
-		"peer", peer.PublicKey,
-		"endpoint", peer.Endpoint,
-		"allowed-ips", peer.AllowedIPs,
-		"persistent-keepalive", "25",
-	)
+	args := []string{"set", peer.IfaceName, "peer", peer.PublicKey}
+	if peer.Endpoint != "" {
+		args = append(args, "endpoint", peer.Endpoint)
+	}
+	args = append(args, "allowed-ips", peer.AllowedIPs, "persistent-keepalive", "25")
+	_, err := c.Runner.Output(ctx, "wg", args...)
 	return err
 }
 

@@ -22,6 +22,15 @@ type nodeStore interface {
 
 type NodeHandler struct {
 	store nodeStore
+	// activatePeer, if set, adds an approved node's stored WireGuard peer to
+	// the interface. Nodes that joined with a token while approval was
+	// required get no tunnel until then.
+	activatePeer func(ctx context.Context, node store.NodeRecord) error
+}
+
+// SetPeerActivator sets what HandleApprove calls to bring up the node's tunnel.
+func (h *NodeHandler) SetPeerActivator(fn func(ctx context.Context, node store.NodeRecord) error) {
+	h.activatePeer = fn
 }
 
 func NewNodeHandler(s nodeStore) *NodeHandler {
@@ -125,6 +134,11 @@ func (h *NodeHandler) HandleApprove(w http.ResponseWriter, r *http.Request) {
 	base := NewBaseHandler(nil)
 	base.Audit("NODE_APPROVED", r, "node_id", id)
 	if node, err := h.store.GetNode(r.Context(), id); err == nil {
+		if h.activatePeer != nil {
+			if err := h.activatePeer(r.Context(), node); err != nil && handlerLogger != nil {
+				handlerLogger.Warn("approve: adding WireGuard peer failed", "node_id", id, "error", err)
+			}
+		}
 		emitNodeEnrolled(node)
 	}
 	w.WriteHeader(http.StatusOK)

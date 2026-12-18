@@ -152,21 +152,48 @@ docker run -d \
   ghcr.io/sovforge/scutum:latest
 ```
 
-The agent will start. Note its **node address** (`host:port`) from the logs — you'll need it when registering the node in the hub UI.
+Open the agent's setup wizard at `https://<laptop-ip>:8081`. Leave it on the **Mesh** step for now — it needs values from the hub.
 
 ---
 
-### 3. Register & Approve the Node (UI)
+### 3. Create a join token (Hub UI)
 
-* Open the **Scutum UI** on your VPS
-* Navigate to **Nodes** → **Add Node**
-* Enter the agent's address as `<laptop-ip>:8081` and approve it
+* Open the **Scutum UI** on your VPS through its public address (`https://<your-vps-ip>:8080`) and go to **Nodes** → **Enroll peer**
+* Click **Create join token** and copy the token
+
+The token works once and expires after 24 hours. It carries the hub's WireGuard endpoint and key, the mesh subnet, a free mesh address reserved for the new node, the hub's proxy key, and the fingerprint of the hub's TLS certificate, so the Remote only talks to your hub. Treat it like a password.
 
 ---
 
-### 4. Verify the Mesh
+### 4. Join from the Remote's setup wizard (Laptop)
 
-Within minutes, both nodes should appear connected in the UI and begin routing traffic through an encrypted WireGuard mesh.
+* Choose **Node role: Remote**
+* Paste the token into **Join token**. Every hub field fills in
+* Click **Connect to hub**
+
+The Remote sets up its tunnel and enrolls itself with the hub. By default it is trusted straight away. If you turn on **Require approval for new nodes** under **Settings → General → Node Defaults**, it joins as *pending* and gets no tunnel until you click **Approve** on the hub's **Nodes** page.
+
+<details>
+<summary>Joining without a token</summary>
+
+Use this if the hub requires client certificates (`CA_CERT_FILE`), which a new Remote can't present.
+
+1. On the hub, open **Nodes** → **Enroll peer** and copy **This hub's public key**, the hub endpoint shown under it (`<your-vps-ip>:51820`) and the **Hub proxy key**.
+2. In the Remote's wizard, choose **Node role: Remote** and fill in:
+   * **Mesh IP address**: a free address on the hub's subnet, for example `10.100.5.2/24`
+   * **Hub endpoint**, **Hub public key** and **Hub proxy key**: the values from step 1
+   * **Hub allowed IPs**: the hub's mesh subnet, for example `10.100.5.0/24`
+   * **Hub API address**: the hub's mesh IP and API port, for example `10.100.5.1:8080`
+3. Click **Connect to hub** and copy the **WireGuard public key** from the summary page.
+4. Back on the hub, in **Nodes** → **Enroll peer**, enter that key, an endpoint of `<laptop-ip>:51820` (just a starting value; the hub learns the real one from the Remote's first handshake) and the Remote's mesh IP as a single host, for example `10.100.5.2/32`. Click **Enroll peer**.
+
+</details>
+
+---
+
+### 5. Verify the Mesh
+
+Within a minute the Remote completes a WireGuard handshake with the hub and shows as connected on the **Nodes** page.
 
 ---
 
@@ -344,7 +371,7 @@ It is a single statically-linked binary designed for engineers who want to manag
 - **Mesh**: The WireGuard-based encrypted overlay connecting all nodes.
 - **Store**: The encrypted state engine (SQLite/Postgres) residing within your perimeter.
 - **Agent**: The background process on each node that reconciles workloads.
-- **Enrollment**: Nodes are admitted by **manual approval only**. A Remote generates a node ID on first start; an admin approves it via the UI before any mesh keys are issued. No node is ever auto-trusted.
+- **Enrollment**: Nodes are admitted **manually only**. An admin enrolls each Remote on the hub with its WireGuard public key; the hub assigns the node ID (a UUID) at that point. With **Require approval** on, enrolled nodes also wait for an explicit approval. Nodes are never auto-discovered or auto-trusted.
 
 ## 🏗️ Architecture
 
@@ -759,6 +786,8 @@ All endpoints are served under `/api/`. Requests to authenticated routes require
 | `GET` | `/auth/me` | ✓ | Current user profile |
 | `GET` | `/nodes` | ✓ | List registered mesh nodes |
 | `POST` | `/nodes` | ✓ admin | Enroll a new node |
+| `POST` | `/nodes/join-tokens` | ✓ admin | Create a one-time join token for a new Remote |
+| `POST` | `/nodes/join` | token | Redeem a join token (called by the Remote's setup wizard) |
 | `POST` | `/network/peer` | ✓ | Add a WireGuard peer to the mesh |
 | `GET` | `/network/status` | ✓ | WireGuard interface and peer status |
 | `GET` | `/network/mesh-summary` | ✓ | Topology summary for the UI graph |

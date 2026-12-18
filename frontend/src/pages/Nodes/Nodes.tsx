@@ -15,6 +15,7 @@ import {
   addNodeToGroup,
   addPeer,
   approveNode,
+  createJoinToken,
   createNode,
   createNodeGroup,
   deleteNode,
@@ -149,8 +150,31 @@ function Nodes() {
   const localPubkey = hubNode?.public_key ?? '(no hub node found)'
   const localEndpoint = hubNode?.address ?? '—'
 
+  const [joinToken, setJoinToken] = useState('')
+  const [joinTokenExpires, setJoinTokenExpires] = useState('')
+  const [joinTokenAddress, setJoinTokenAddress] = useState('')
+  const [joinTokenError, setJoinTokenError] = useState('')
+  const [joinTokenBusy, setJoinTokenBusy] = useState(false)
+
+  async function generateJoinToken() {
+    setJoinTokenError('')
+    setJoinTokenBusy(true)
+    try {
+      const res = await createJoinToken(window.location.origin)
+      setJoinToken(res.token)
+      setJoinTokenExpires(new Date(res.expires_at).toLocaleString())
+      setJoinTokenAddress(res.address)
+    } catch (e2) {
+      setJoinTokenError(e2 instanceof ApiError ? e2.message : 'Could not create a join token')
+    } finally {
+      setJoinTokenBusy(false)
+    }
+  }
+
   function openEnroll() {
     setShowEnroll((v) => !v)
+    setJoinToken('')
+    setJoinTokenError('')
     if (!hubHMACKey) {
       getHubKey()
         .then((res) => setHubHMACKey(res.hmac_key))
@@ -458,9 +482,47 @@ function Nodes() {
         >
           {showEnroll && (
             <form className={styles.enrollForm} onSubmit={enroll}>
+              <div className={styles.hubKeyBlock}>
+                <span className={styles.hubKeyLabel}>Join token (recommended)</span>
+                {joinToken ? (
+                  <>
+                    <div className={styles.keyBlock}>
+                      <code className={styles.keyVal}>{joinToken}</code>
+                      <button
+                        type="button"
+                        className={styles.copyBtn}
+                        onClick={() => copyKey(joinToken, 'join')}
+                        aria-label="Copy join token"
+                      >
+                        {copied === 'join' ? <Check size={12} /> : <Copy size={12} />}
+                      </button>
+                    </div>
+                    <span className={styles.hubKeyHint}>
+                      Paste this into the remote node's setup wizard. It works once, expires{' '}
+                      {joinTokenExpires}, and reserves mesh address <code>{joinTokenAddress}</code>. Treat it
+                      like a password: it contains this hub's proxy key.
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className={styles.hubKeyHint}>
+                      One string the remote node pastes into its setup wizard. It sets up the tunnel and
+                      enrolls the node here, so you don't need the manual fields below.
+                    </span>
+                    <div>
+                      <Button type="button" variant="ghost" onClick={generateJoinToken} disabled={joinTokenBusy}>
+                        {joinTokenBusy ? 'Creating…' : 'Create join token'}
+                      </Button>
+                    </div>
+                  </>
+                )}
+                {joinTokenError && <Callout variant="danger">{joinTokenError}</Callout>}
+              </div>
+
               <Callout variant="info">
-                Enter the remote node's WireGuard details. That node must already be configured to
-                point at this hub — enrollment here adds it to the mesh and authorises the connection.
+                Or enroll manually: enter the remote node's WireGuard details. That node must already be
+                configured to point at this hub — enrollment here adds it to the mesh and authorises the
+                connection.
               </Callout>
 
               <div className={styles.hubKeyBlock}>
