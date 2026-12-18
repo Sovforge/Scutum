@@ -153,9 +153,15 @@ func UpdatePeerEndpoint(ifaceName, publicKey, endpoint string) error {
 	return nil
 }
 
+// AddPeer adds or updates a peer. endpoint may be empty for a peer that dials
+// in, such as a Remote behind NAT; WireGuard learns it from the first handshake.
 func AddPeer(ifaceName string, publicKey string, endpoint string, allowedIPs string, keepalive int) error {
 	runner := DefaultCommandRunner
-	args := []string{"set", ifaceName, "peer", publicKey, "endpoint", endpoint, "allowed-ips", allowedIPs}
+	args := []string{"set", ifaceName, "peer", publicKey}
+	if endpoint != "" {
+		args = append(args, "endpoint", endpoint)
+	}
+	args = append(args, "allowed-ips", allowedIPs)
 	if keepalive > 0 {
 		args = append(args, "persistent-keepalive", fmt.Sprint(keepalive))
 	}

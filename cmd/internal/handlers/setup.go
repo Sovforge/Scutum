@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	cryptorand "crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,6 +15,7 @@ import (
 	"unicode"
 
 	"scutum/cmd/internal/auth"
+	"scutum/cmd/internal/jointoken"
 	"scutum/cmd/internal/kms"
 	"scutum/cmd/internal/roaming"
 	"scutum/cmd/internal/store"
@@ -91,14 +91,14 @@ type kmsConfig struct {
 }
 
 type wireguardConfig struct {
-	ListenPort     int    `json:"listen_port,omitempty"`
-	Address        string `json:"address,omitempty"`
-	MTU            int    `json:"mtu,omitempty"`
-	HubEndpoint    string `json:"hub_endpoint,omitempty"`
-	HubPublicKey   string `json:"hub_public_key,omitempty"`
-	HubAllowedIPs  string `json:"hub_allowed_ips,omitempty"`
-	HubHMACKey     string `json:"hub_hmac_key,omitempty"`
-	HubAPIAddress  string `json:"hub_api_address,omitempty"` // host:port of the hub's HTTP API
+	ListenPort    int    `json:"listen_port,omitempty"`
+	Address       string `json:"address,omitempty"`
+	MTU           int    `json:"mtu,omitempty"`
+	HubEndpoint   string `json:"hub_endpoint,omitempty"`
+	HubPublicKey  string `json:"hub_public_key,omitempty"`
+	HubAllowedIPs string `json:"hub_allowed_ips,omitempty"`
+	HubHMACKey    string `json:"hub_hmac_key,omitempty"`
+	HubAPIAddress string `json:"hub_api_address,omitempty"` // host:port of the hub's HTTP API
 }
 
 type setupRequest struct {
@@ -113,6 +113,9 @@ type setupRequest struct {
 		NShares   int `json:"n_shares"`
 		Threshold int `json:"threshold"`
 	} `json:"recovery"`
+	// JoinToken, on a remote install, fills in the hub settings and enrolls
+	// this node with the hub once its WireGuard key exists.
+	JoinToken string `json:"join_token,omitempty"`
 }
 
 type wireGuardSetupResult struct {
@@ -123,12 +126,13 @@ type wireGuardSetupResult struct {
 }
 
 type setupResponse struct {
-	Message        string                `json:"message"`
-	AdminID        string                `json:"admin_id"`
-	KMSProvider    string                `json:"kms_provider"`
-	InstallType    string                `json:"install_type"`
-	WireGuard      *wireGuardSetupResult `json:"wireguard,omitempty"`
-	RecoveryShares []string              `json:"recovery_shares,omitempty"`
+	Message        string                  `json:"message"`
+	AdminID        string                  `json:"admin_id"`
+	KMSProvider    string                  `json:"kms_provider"`
+	InstallType    string                  `json:"install_type"`
+	WireGuard      *wireGuardSetupResult   `json:"wireguard,omitempty"`
+	RecoveryShares []string                `json:"recovery_shares,omitempty"`
+	Join           *jointoken.JoinResponse `json:"join,omitempty"`
 }
 
 func (h *SetupHandler) HandleStatus(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +190,25 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "admin password must be at least 12 characters and contain uppercase, lowercase, numbers, and special characters", http.StatusBadRequest)
 			return
 		}
+	}
+
+	var joinTok *jointoken.Token
+	if req.JoinToken != "" {
+		if req.InstallType != string(store.InstallRemote) {
+			http.Error(w, "a join token can only be used on a remote install", http.StatusBadRequest)
+			return
+		}
+		t, err := jointoken.Decode(req.JoinToken)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if time.Now().Unix() > t.Expires {
+			http.Error(w, "join token has expired; create a new one on the hub", http.StatusBadRequest)
+			return
+		}
+		applyJoinToken(&req.WireGuard, t)
+		joinTok = &t
 	}
 
 	if err := validateWireGuardConfig(req); err != nil {
@@ -281,6 +304,19 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var joined *jointoken.JoinResponse
+	if joinTok != nil {
+		hostname, _ := os.Hostname()
+		res, err := jointoken.Redeem(r.Context(), *joinTok, hostname, wgResult.PublicKey, strings.TrimPrefix(h.APIPort, ":"))
+		if err != nil {
+			// Setup is not marked complete, so the wizard can be run again
+			// with a fresh token.
+			http.Error(w, "could not join the hub: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		joined = &res
+	}
+
 	adminID := ""
 	if req.InstallType != string(store.InstallRemote) {
 		hash, err := auth.HashPassword(req.Admin.Password)
@@ -313,7 +349,7 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.WireGuard.HubHMACKey != "" {
-		if keyBytes, err := base64.StdEncoding.DecodeString(req.WireGuard.HubHMACKey); err == nil {
+		if keyBytes, err := jointoken.DecodeHMACKey(req.WireGuard.HubHMACKey); err == nil {
 			_ = h.store.SetSecret(r.Context(), "hub_hmac_key", keyBytes)
 		}
 	}
@@ -357,6 +393,7 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 		InstallType:    req.InstallType,
 		WireGuard:      wgResult,
 		RecoveryShares: recoveryShares,
+		Join:           joined,
 	})
 }
 
@@ -481,6 +518,21 @@ func (h *SetupHandler) setupWireGuard(ctx context.Context, req setupRequest) (*w
 		res.ListenPort = cfg.Port
 	}
 	return res, nil
+}
+
+// applyJoinToken fills in hub settings the operator left blank.
+func applyJoinToken(wg *wireguardConfig, t jointoken.Token) {
+	fill := func(dst *string, v string) {
+		if *dst == "" {
+			*dst = v
+		}
+	}
+	fill(&wg.Address, t.Address)
+	fill(&wg.HubEndpoint, t.HubEndpoint)
+	fill(&wg.HubPublicKey, t.HubPublicKey)
+	fill(&wg.HubAllowedIPs, t.HubAllowedIPs)
+	fill(&wg.HubAPIAddress, t.HubAPIAddress)
+	fill(&wg.HubHMACKey, t.HubHMACKey)
 }
 
 // resolveHubAPIAddr determines the address the node should use to reach the
