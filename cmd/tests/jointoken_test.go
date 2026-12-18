@@ -17,6 +17,7 @@ import (
 	"scutum/cmd/internal/jointoken"
 	"scutum/cmd/internal/store"
 	"scutum/cmd/internal/utils"
+	"scutum/cmd/internal/webhooks"
 )
 
 func TestDecodeHMACKeyAcceptsHexAndBase64(t *testing.T) {
@@ -255,5 +256,32 @@ func TestJoinTokenRefusesLocalhost(t *testing.T) {
 		strings.NewReader(`{"hub_url":"https://localhost:8080"}`)))
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("Remotes can't reach localhost; expected 400, got %d", w.Code)
+	}
+}
+
+func TestJoinSendsNodeEnrolledOnlyWhenApproved(t *testing.T) {
+	sender := &recordingSender{}
+	handlers.SetWebhookSender(sender)
+	t.Cleanup(func() { handlers.SetWebhookSender(nil) })
+
+	h, s, _ := newJoinTestHub(t)
+	if w := joinWith(h, createJoinToken(t, h), testRemoteKey); w.Code != http.StatusCreated {
+		t.Fatalf("join: %d %s", w.Code, w.Body.String())
+	}
+	if types := sender.types(); len(types) != 1 || types[0] != webhooks.EventNodeEnrolled {
+		t.Fatalf("approved join: expected one node.enrolled event, got %v", types)
+	}
+
+	ctx := context.Background()
+	settings, _ := s.GetSystemSettings(ctx)
+	settings.NodeRequireApproval = true
+	if err := s.UpdateSystemSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	if w := joinWith(h, createJoinToken(t, h), "cmVtb3RlMi1rZXktZm9yLXRlc3RzLTEyMzQ1Njc4OTA="); w.Code != http.StatusCreated {
+		t.Fatalf("pending join: %d %s", w.Code, w.Body.String())
+	}
+	if n := len(sender.types()); n != 1 {
+		t.Errorf("pending join must not send node.enrolled yet, got %d events", n)
 	}
 }

@@ -296,6 +296,7 @@ func (h *JoinHandler) HandleJoin(w http.ResponseWriter, r *http.Request) {
 		if err := h.addPeer(ctx, node.PublicKey, allowedIPs); err != nil && handlerLogger != nil {
 			handlerLogger.Warn("join: adding WireGuard peer failed", "node_id", node.ID, "error", err)
 		}
+		emitNodeEnrolled(node) // a pending node emits it on approval instead
 	}
 
 	audit("NODE_JOINED", r, "node_id", node.ID, "node_name", node.Name, "status", status,
