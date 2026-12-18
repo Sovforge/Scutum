@@ -530,7 +530,9 @@ func main() {
 	// Nodes
 	apiMux.Handle("GET /nodes", require("nodes", "read", nodeCtrl.HandleList))
 	apiMux.Handle("GET /nodes/{id}", require("nodes", "read", nodeCtrl.HandleGet))
-	apiMux.Handle("POST /nodes", require("nodes", "write", nodeCtrl.HandleCreate))
+	// Creating a node can register it as approved directly (when approval isn't
+	// required), so it needs the same permission as approving one.
+	apiMux.Handle("POST /nodes", require("nodes", "admin", nodeCtrl.HandleCreate))
 	apiMux.Handle("POST /nodes/join-tokens", require("nodes", "admin", joinCtrl.HandleCreateToken))
 	// Public: the one-time token secret in the body is the credential.
 	apiMux.Handle("POST /nodes/join", rateLimitMW(http.HandlerFunc(joinCtrl.HandleJoin)))
