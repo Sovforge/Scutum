@@ -1376,7 +1376,12 @@ func tracingMiddleware(l *utils.Logger, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		traceID := utils.NewTraceID()
+		// Continue the caller's trace (e.g. the hub relaying to this node)
+		// when it sent a valid W3C traceparent; otherwise start a new one.
+		traceID, parentSpanID, ok := utils.ParseTraceparent(r.Header.Get(utils.TraceparentHeader))
+		if !ok {
+			traceID, parentSpanID = utils.NewTraceID(), ""
+		}
 		spanID := utils.NewSpanID()
 		ctx := utils.WithTraceContext(r.Context(), traceID, spanID)
 		start := time.Now()
@@ -1390,16 +1395,17 @@ func tracingMiddleware(l *utils.Logger, next http.Handler) http.Handler {
 			errMsg = fmt.Sprintf("HTTP %d", rw.statusCode)
 		}
 		utils.AppendSpan(utils.TraceEntry{
-			TraceID:    traceID,
-			SpanID:     spanID,
-			Name:       r.Method + " " + r.URL.Path,
-			Service:    "scutum",
-			Kind:       "server",
-			Time:       start,
-			DurationMs: elapsed.Milliseconds(),
-			Status:     status,
-			Error:      errMsg,
-			Source:     "internal",
+			TraceID:      traceID,
+			SpanID:       spanID,
+			ParentSpanID: parentSpanID,
+			Name:         r.Method + " " + r.URL.Path,
+			Service:      "scutum",
+			Kind:         "server",
+			Time:         start,
+			DurationMs:   elapsed.Milliseconds(),
+			Status:       status,
+			Error:        errMsg,
+			Source:       "internal",
 			Attributes: map[string]string{
 				"http.method":      r.Method,
 				"http.route":       r.URL.Path,
