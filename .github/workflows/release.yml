@@ -99,9 +99,52 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
+  # Scan the pushed image with grype. A critical vulnerability that has a fix
+  # available fails the job, which blocks the GitHub release below.
+  scan:
+    name: Vulnerability scan
+    needs: docker
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read          # pull the image from GHCR
+      security-events: write  # upload SARIF to code scanning
+
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Scan image
+        id: scan
+        uses: anchore/scan-action@v6
+        with:
+          image: ${{ needs.docker.outputs.image }}@${{ needs.docker.outputs.digest }}
+          fail-build: true
+          severity-cutoff: critical
+          only-fixed: true
+          output-format: sarif
+
+      - name: Upload SARIF to code scanning
+        if: always() && steps.scan.outputs.sarif != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+          category: grype-release
+
+      - name: Upload scan report
+        if: always() && steps.scan.outputs.sarif != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: grype-report
+          path: ${{ steps.scan.outputs.sarif }}
+
   github-release:
     name: Create GitHub release
-    needs: docker
+    needs: [docker, scan]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -134,5 +177,8 @@ jobs:
             ```
             docker buildx imagetools inspect ${{ needs.docker.outputs.image }}:${{ github.ref_name }}
             ```
+
+            Vulnerability scan: grype found no critical vulnerabilities with an available fix
+            at release time. Images are re-scanned weekly; see the repository's Security tab.
 
             ---
