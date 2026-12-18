@@ -31,6 +31,7 @@ import (
 	"scutum/cmd/internal/auth"
 	"scutum/cmd/internal/certs"
 	"scutum/cmd/internal/handlers"
+	"scutum/cmd/internal/jointoken"
 	"scutum/cmd/internal/kms"
 	"scutum/cmd/internal/metrics"
 	plugin "scutum/cmd/internal/plugins"
@@ -422,6 +423,38 @@ func main() {
 	pluginCtrl := handlers.NewPluginHandler(pluginRuntime, registrar)
 	authCtrl := handlers.NewAuthHandler(db, jwtSecret)
 	nodeCtrl := handlers.NewNodeHandler(db)
+	meshKeepalive := func(ctx context.Context) int {
+		if settings, err := db.GetSystemSettings(ctx); err == nil && settings.MeshKeepaliveSeconds > 0 {
+			return settings.MeshKeepaliveSeconds
+		}
+		return 25
+	}
+	nodeCtrl.SetPeerActivator(func(ctx context.Context, node store.NodeRecord) error {
+		peer, err := db.GetWGPeer(ctx, node.ID)
+		if err != nil {
+			return nil // enrolled without a stored peer; nothing to bring up
+		}
+		return utils.AddPeer("wg0", node.PublicKey, peer.Endpoint, peer.AllowedIPs, meshKeepalive(ctx))
+	})
+	joinCtrl := handlers.NewJoinHandler(db,
+		func() string {
+			// A publicly trusted ACME certificate is verified normally; a
+			// manual or self-signed one is pinned in the token.
+			if tlsMode != "manual" {
+				return ""
+			}
+			pemData, err := os.ReadFile(certFile)
+			if err != nil {
+				return ""
+			}
+			fp, _ := jointoken.CertFingerprint(pemData)
+			return fp
+		},
+		func(ctx context.Context, publicKey, allowedIPs string) error {
+			return utils.AddPeer("wg0", publicKey, "", allowedIPs, meshKeepalive(ctx))
+		},
+	)
+	joinCtrl.MTLSRequired = caCertFile != ""
 	filesCtrl := handlers.NewFilesHandler(db, dataDir)
 	networkPolicyCtrl := handlers.NewNetworkPolicyHandler(db, "wg0")
 	userCtrl := handlers.NewUserHandler(db)
@@ -498,6 +531,9 @@ func main() {
 	apiMux.Handle("GET /nodes", require("nodes", "read", nodeCtrl.HandleList))
 	apiMux.Handle("GET /nodes/{id}", require("nodes", "read", nodeCtrl.HandleGet))
 	apiMux.Handle("POST /nodes", require("nodes", "write", nodeCtrl.HandleCreate))
+	apiMux.Handle("POST /nodes/join-tokens", require("nodes", "admin", joinCtrl.HandleCreateToken))
+	// Public: the one-time token secret in the body is the credential.
+	apiMux.Handle("POST /nodes/join", rateLimitMW(http.HandlerFunc(joinCtrl.HandleJoin)))
 	apiMux.Handle("DELETE /nodes/{id}", require("nodes", "admin", nodeCtrl.HandleDelete))
 	apiMux.Handle("POST /nodes/{id}/approve", require("nodes", "admin", nodeCtrl.HandleApprove))
 	apiMux.Handle("POST /nodes/{id}/reject", require("nodes", "admin", nodeCtrl.HandleReject))

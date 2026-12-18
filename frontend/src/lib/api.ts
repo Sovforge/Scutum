@@ -129,6 +129,9 @@ export interface SetupRequest {
   }
   admin: { username: string; password: string }
   recovery?: { n_shares: number; threshold: number }
+  // Remote installs: a join token from the hub's Nodes page. The backend
+  // fills in any blank hub settings from it and enrolls this node.
+  join_token?: string
 }
 
 export interface SetupResponse {
@@ -139,6 +142,8 @@ export interface SetupResponse {
   install_type?: string
   wireguard?: { public_key: string; address?: string; listen_port?: number; warning?: string }
   recovery_shares?: string[]
+  // Present when setup redeemed a join token
+  join?: { node_id: string; status: 'approved' | 'pending' }
   // 202 restart response (wireguard-go was just installed)
   status?: 'restarting'
 }
@@ -227,6 +232,49 @@ export interface CreateNodeRequest {
 
 export function createNode(payload: CreateNodeRequest): Promise<NodeRecord> {
   return post('/nodes', payload)
+}
+
+export interface JoinTokenResponse {
+  token: string
+  expires_at: string
+  address: string
+}
+
+// hub_url is how Remotes reach this hub, normally window.location.origin.
+export function createJoinToken(hubUrl: string): Promise<JoinTokenResponse> {
+  return post('/nodes/join-tokens', { hub_url: hubUrl })
+}
+
+// Fields of a join token the setup wizard prefills. Mirrors
+// cmd/internal/jointoken.Token.
+export interface JoinTokenContents {
+  exp: number
+  api: string
+  wg_endpoint: string
+  wg_public_key: string
+  allowed_ips: string
+  hub_api_address: string
+  hub_hmac_key: string
+  address: string
+}
+
+const JOIN_TOKEN_PREFIX = 'scutum-join-v1.'
+
+// Reads a join token client-side so the wizard can show and prefill its
+// settings. Returns null for anything that isn't a well-formed token; the
+// backend validates it again.
+export function decodeJoinToken(raw: string): JoinTokenContents | null {
+  const s = raw.trim()
+  if (!s.startsWith(JOIN_TOKEN_PREFIX)) return null
+  try {
+    const b64 = s.slice(JOIN_TOKEN_PREFIX.length).replace(/-/g, '+').replace(/_/g, '/')
+    const json = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4))
+    const t = JSON.parse(json) as Partial<JoinTokenContents>
+    if (!t.api || !t.wg_endpoint || !t.wg_public_key || !t.address || typeof t.exp !== 'number') return null
+    return t as JoinTokenContents
+  } catch {
+    return null
+  }
 }
 
 export function deleteNode(id: string): Promise<void> {

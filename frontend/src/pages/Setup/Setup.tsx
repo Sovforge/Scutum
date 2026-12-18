@@ -9,7 +9,7 @@ import Select from '../../components/ui/Select/Select'
 import Callout from '../../components/ui/Callout/Callout'
 import Checkbox from '../../components/ui/Checkbox/Checkbox'
 import { useToast } from '../../components/ui/Toast/ToastProvider'
-import { ApiError, getSetupStatus, runSetup, type SetupRequest, type SetupResponse } from '../../lib/api'
+import { ApiError, decodeJoinToken, getSetupStatus, runSetup, type SetupRequest, type SetupResponse } from '../../lib/api'
 import styles from './Setup.module.css'
 
 type InstallType = 'hub' | 'remote' | 'combined'
@@ -80,7 +80,33 @@ function Setup() {
   const [hubAllowedIPs, setHubAllowedIPs] = useState('')
   const [hubHMACKey, setHubHMACKey] = useState('')
   const [hubAPIAddress, setHubAPIAddress] = useState('')
+  const [joinToken, setJoinToken] = useState('')
+  const [joinTokenNote, setJoinTokenNote] = useState('')
   const [meshError, setMeshError] = useState('')
+
+  // A pasted join token prefills every hub field; the backend also redeems it
+  // to enroll this node, so the hub admin doesn't have to.
+  function onJoinTokenChange(value: string) {
+    setJoinToken(value)
+    setJoinTokenNote('')
+    if (!value.trim()) return
+    const t = decodeJoinToken(value)
+    if (!t) {
+      setJoinTokenNote('This is not a valid join token.')
+      return
+    }
+    if (t.exp * 1000 < Date.now()) {
+      setJoinTokenNote('This join token has expired. Create a new one on the hub.')
+      return
+    }
+    setAddress(t.address)
+    setHubEndpoint(t.wg_endpoint)
+    setHubPublicKey(t.wg_public_key)
+    setHubAllowedIPs(t.allowed_ips)
+    setHubAPIAddress(t.hub_api_address)
+    setHubHMACKey(t.hub_hmac_key)
+    setJoinTokenNote(`Joining the hub at ${t.api} as ${t.address}.`)
+  }
 
   function onInstallTypeChange(type: InstallType) {
     setInstallType(type)
@@ -249,6 +275,7 @@ function Setup() {
         hub_hmac_key: installType !== 'hub' && hubHMACKey ? hubHMACKey : undefined,
         hub_api_address: installType !== 'hub' && hubAPIAddress ? hubAPIAddress : undefined,
       },
+      join_token: installType === 'remote' && joinToken.trim() ? joinToken.trim() : undefined,
       admin: { username, password },
       recovery: kmsProvider === 'local' ? { n_shares: nShares, threshold } : undefined,
     }
@@ -421,6 +448,16 @@ function Setup() {
                   For combined mode, upstream hub connection is <strong>optional</strong>. Leave
                   blank to run as a standalone hub.
                 </Callout>
+              )}
+              {installType === 'remote' && (
+                <TextField
+                  label="Join token (from the hub's Nodes → Enroll peer)"
+                  id="joinToken"
+                  value={joinToken}
+                  onChange={(e) => onJoinTokenChange(e.target.value)}
+                  placeholder="scutum-join-v1.…"
+                  hint={joinTokenNote || 'Paste a join token to fill in everything below and enroll this node automatically.'}
+                />
               )}
               <TextField
                 label={`Hub endpoint (host:port${installType === 'combined' ? ' — optional' : ''})`}
@@ -779,7 +816,14 @@ function Setup() {
             )}
           </div>
 
-          {isRemote ? (
+          {isRemote && result?.join ? (
+            <Callout variant={result.join.status === 'approved' ? 'success' : 'info'}>
+              This node is running as a <strong>remote peer</strong> and has joined the hub.{' '}
+              {result.join.status === 'approved'
+                ? 'It will appear on the hub\'s Nodes page once its tunnel is up.'
+                : 'The hub requires approval: an admin needs to approve it on the hub\'s Nodes page before it can connect.'}
+            </Callout>
+          ) : isRemote ? (
             <Callout variant="info">
               This node is running as a <strong>remote peer</strong>. There is no local account to
               sign in to. Visit your <strong>hub's UI</strong> and enroll this node using the
