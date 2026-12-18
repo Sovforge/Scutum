@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -16,7 +17,16 @@ func newTestStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("NewLocalKeyProvider: %v", err)
 	}
-	s, err := store.New(context.Background(), filepath.Join(dir, "db.sqlite"), provider)
+	var cfg interface{} = filepath.Join(dir, "db.sqlite")
+	// SCUTUM_TEST_DB_ENCRYPTION=true runs the store tests on an encrypted database.
+	if os.Getenv("SCUTUM_TEST_DB_ENCRYPTION") == "true" {
+		setup, err := store.PrepareSQLiteEncryption(context.Background(), provider, cfg.(string), filepath.Join(dir, store.DBKeyFile), true)
+		if err != nil {
+			t.Fatalf("PrepareSQLiteEncryption: %v", err)
+		}
+		cfg = store.Config{Driver: store.DriverSQLite, DSN: cfg.(string), EncryptionKey: setup.Key}
+	}
+	s, err := store.New(context.Background(), cfg, provider)
 	if err != nil {
 		t.Fatalf("store.New: %v", err)
 	}

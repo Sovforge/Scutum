@@ -79,7 +79,22 @@ func main() {
 	// --- Store ---
 	var dbConfig interface{}
 	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL != "" {
+	dbKeyPath := filepath.Join(secretsDir, store.DBKeyFile)
+	sqliteConfig := func(path string) interface{} {
+		key, err := sqliteEncryptionKey(ctx, kmsProvider, path, dbKeyPath)
+		if err != nil {
+			logger.Fatal("database encryption failed", "error", err)
+		}
+		return store.Config{Driver: store.DriverSQLite, DSN: path, EncryptionKey: key}
+	}
+	if dbURL != "" && !strings.HasPrefix(dbURL, "file:") && !strings.Contains(dbURL, "://") {
+		// Plain SQLite path: eligible for encryption.
+		dbConfig = sqliteConfig(dbURL)
+		logger.Info("using sqlite store", "path", dbURL)
+	} else if dbURL != "" {
+		if os.Getenv("DB_ENCRYPTION") == "true" {
+			logger.Warn("DB_ENCRYPTION only applies to a SQLite file path in DATA_DIR or DATABASE_URL; ignoring it")
+		}
 		if strings.HasPrefix(dbURL, "postgres://") || strings.HasPrefix(dbURL, "postgresql://") {
 			dbConfig = store.Config{
 				Driver: store.DriverPostgres,
@@ -98,7 +113,7 @@ func main() {
 		}
 	} else {
 		dbPath := filepath.Join(dataDir, "scutum.db")
-		dbConfig = dbPath
+		dbConfig = sqliteConfig(dbPath)
 		logger.Info("using sqlite store", "path", dbPath)
 	}
 
@@ -482,6 +497,9 @@ func main() {
 		db.SwapKMS(newProvider)
 		if err := db.RotateKeys(ctx, oldProvider); err != nil {
 			logger.Warn("key rotation during setup failed — secrets may be unreadable after restart", "error", err)
+		}
+		if err := store.ResealDBKey(ctx, oldProvider, newProvider, dbKeyPath); err != nil {
+			logger.Error("re-sealing the database key failed — the encrypted database may not open after restart", "error", err)
 		}
 		logger.Info("kms provider switched", "provider", newProvider.Name())
 		if hubKeyErr == nil && len(hubKey) > 0 {
@@ -1130,6 +1148,27 @@ func getSecretsDir() string {
 		logger.Warn("using legacy secrets directory ../secrets; set SECRETS_DIR to keep this location, or move it to ./secrets", "dir", dir)
 	}
 	return dir
+}
+
+// sqliteEncryptionKey returns the key to open the SQLite database at dbPath
+// with, or nil to open it unencrypted. DB_ENCRYPTION=true turns encryption on;
+// once a key file exists it stays on.
+func sqliteEncryptionKey(ctx context.Context, provider kms.Provider, dbPath, keyPath string) ([]byte, error) {
+	setup, err := store.PrepareSQLiteEncryption(ctx, provider, dbPath, keyPath, os.Getenv("DB_ENCRYPTION") == "true")
+	if err != nil {
+		return nil, err
+	}
+	if setup.Key == nil {
+		return nil, nil
+	}
+	if setup.KeyCreated {
+		logger.Warn("generated a new database encryption key — back it up together with your KMS configuration; without it the database cannot be read", "key_file", keyPath)
+	}
+	if setup.BackupPath != "" {
+		logger.Warn("encrypted the existing database; the unencrypted original was kept — delete it once you've confirmed everything works", "backup", setup.BackupPath)
+	}
+	logger.Info("sqlite database encrypted at rest", "key_file", keyPath)
+	return setup.Key, nil
 }
 
 func initKMS(ctx context.Context, secretsDir string) (kms.Provider, error) {
