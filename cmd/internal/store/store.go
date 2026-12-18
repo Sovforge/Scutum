@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"scutum/cmd/internal/kms"
 )
 
@@ -207,6 +209,31 @@ func (s *Store) AssignRole(ctx context.Context, userID, roleID string) error {
 type PluginRecord struct {
 	Name string
 	Path string
+}
+
+// SavePlugin records a loaded plugin so it is loaded again on startup,
+// replacing any earlier record with the same name.
+func (s *Store) SavePlugin(ctx context.Context, name, path string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM plugins WHERE name = %s`, s.ph(1)), name); err != nil {
+		return err
+	}
+	q := fmt.Sprintf(`INSERT INTO plugins (id, name, path, enabled, loaded_at) VALUES (%s, %s, %s, 1, CURRENT_TIMESTAMP)`,
+		s.ph(1), s.ph(2), s.ph(3))
+	if _, err := tx.ExecContext(ctx, q, uuid.New().String(), name, path); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DeletePlugin removes a plugin's record so it isn't loaded on startup.
+func (s *Store) DeletePlugin(ctx context.Context, name string) error {
+	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`DELETE FROM plugins WHERE name = %s`, s.ph(1)), name)
+	return err
 }
 
 func (s *Store) ListEnabledPlugins(ctx context.Context) ([]PluginRecord, error) {

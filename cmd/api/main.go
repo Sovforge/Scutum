@@ -395,14 +395,6 @@ func main() {
 	// --- Router ---
 	apiMux := http.NewServeMux()
 
-	registrar := plugin.NewRouteRegistrar(apiMux, pluginRuntime)
-	ctx = context.WithValue(ctx, plugin.RegistrarKey{}, registrar)
-
-	// FIX: Pass registrar here
-	if err := loadPlugins(ctx, pluginRuntime, db, registrar); err != nil {
-		logger.Fatal("load plugins failed", "error", err)
-	}
-
 	// Pass logger to handlers that need it
 	handlers.SetLogger(logger)
 
@@ -412,6 +404,21 @@ func main() {
 		// Ensure that the authentication middleware runs before the permission check.
 		// This populates the user context needed by auth.Require.
 		return authMW(auth.Require(db, resource, action)(http.HandlerFunc(h)))
+	}
+
+	// --- Plugins ---
+	// Plugin routes (/api/plugin/{name}/...) need an authenticated caller:
+	// plugins:read for safe methods, plugins:write for everything else.
+	registrar := plugin.NewRouteRegistrar(apiMux, pluginRuntime, func(method string, h http.Handler) http.Handler {
+		action := "write"
+		if method == http.MethodGet || method == http.MethodHead {
+			action = "read"
+		}
+		return require("plugins", action, h.ServeHTTP)
+	})
+	ctx = context.WithValue(ctx, plugin.RegistrarKey{}, registrar)
+	if err := loadPlugins(ctx, pluginRuntime, db, registrar); err != nil {
+		logger.Fatal("load plugins failed", "error", err)
 	}
 
 	// requireDocker wraps require() and additionally checks that the Docker
@@ -447,7 +454,7 @@ func main() {
 	wgCtrl.SecretsDir = secretsDir
 	wgCtrl.SetPeerStore(db)
 	wgCtrl.SetEndpointStore(db)
-	pluginCtrl := handlers.NewPluginHandler(pluginRuntime, registrar)
+	pluginCtrl := handlers.NewPluginHandler(pluginRuntime, registrar, db)
 	authCtrl := handlers.NewAuthHandler(db, jwtSecret)
 	nodeCtrl := handlers.NewNodeHandler(db)
 	filesCtrl := handlers.NewFilesHandler(db, dataDir)
