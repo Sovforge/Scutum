@@ -48,7 +48,7 @@ func hostLog(_ context.Context, mod api.Module, ptr, length uint32) {
 	if !ok {
 		return
 	}
-	log.Printf("[plugin:%s] %s", mod.Name(), msg)
+	log.Printf("[plugin:%s] %s", pluginName(mod), msg)
 }
 
 func hostHTTPRequest(ctx context.Context, mod api.Module,
@@ -69,33 +69,35 @@ func hostHTTPRequest(ctx context.Context, mod api.Module,
 
 	req, err := http.NewRequestWithContext(reqCtx, method, rawURL, nil)
 	if err != nil {
-		log.Printf("[plugin:%s] bad request: %v", mod.Name(), err)
+		log.Printf("[plugin:%s] bad request: %v", pluginName(mod), err)
 		return 0
 	}
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		log.Printf("[plugin:%s] request failed: %v", mod.Name(), err)
+		log.Printf("[plugin:%s] request failed: %v", pluginName(mod), err)
 		return 0
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		log.Printf("[plugin:%s] read body: %v", mod.Name(), err)
+		log.Printf("[plugin:%s] read body: %v", pluginName(mod), err)
 		return 0
 	}
 
 	ptr := writeToPluginMemory(mod, body)
 	if ptr == 0 && len(body) > 0 {
-		log.Printf("[plugin:%s] failed to allocate memory for response body", mod.Name())
+		log.Printf("[plugin:%s] failed to allocate memory for response body", pluginName(mod))
 		return 0
 	}
 
 	return (uint64(ptr) << 32) | uint64(len(body))
 }
 
-func hostKVGet(_ context.Context, mod api.Module, keyPtr, keyLen uint32) uint32 {
+// hostKVGet returns the value as (ptr << 32) | len, like http_request, in
+// memory from the plugin's alloc (the plugin frees it). 0 means not found.
+func hostKVGet(_ context.Context, mod api.Module, keyPtr, keyLen uint32) uint64 {
 	key, ok := readString(mod, keyPtr, keyLen)
 	if !ok {
 		return 0
@@ -103,10 +105,14 @@ func hostKVGet(_ context.Context, mod api.Module, keyPtr, keyLen uint32) uint32 
 	KVStore.mu.RLock()
 	val, exists := KVStore.store[key]
 	KVStore.mu.RUnlock()
-	if !exists {
+	if !exists || val == "" {
 		return 0
 	}
-	return writeToPluginMemory(mod, []byte(val))
+	ptr := writeToPluginMemory(mod, []byte(val))
+	if ptr == 0 {
+		return 0
+	}
+	return (uint64(ptr) << 32) | uint64(len(val))
 }
 
 func hostKVSet(_ context.Context, mod api.Module, keyPtr, keyLen, valPtr, valLen uint32) {
@@ -143,10 +149,10 @@ func hostRegisterRoute(ctx context.Context, mod api.Module,
 	}
 	rr, ok := ctx.Value(RegistrarKey{}).(*RouteRegistrar)
 	if !ok {
-		log.Printf("[plugin:%s] no route registrar in context", mod.Name())
+		log.Printf("[plugin:%s] no route registrar in context", pluginName(mod))
 		return
 	}
-	rr.AddRoute(mod.Name(), method, path, handler)
+	rr.AddRoute(pluginName(mod), method, path, handler)
 }
 
 // KVStore is the host-side persistent store visible to all plugins.
@@ -186,7 +192,7 @@ func ClearKVStore() {
 func readString(mod api.Module, ptr, length uint32) (string, bool) {
 	buf, ok := mod.Memory().Read(ptr, length)
 	if !ok {
-		log.Printf("[plugin:%s] memory read out of bounds: ptr=%d len=%d", mod.Name(), ptr, length)
+		log.Printf("[plugin:%s] memory read out of bounds: ptr=%d len=%d", pluginName(mod), ptr, length)
 		return "", false
 	}
 	return string(buf), true
@@ -195,17 +201,17 @@ func readString(mod api.Module, ptr, length uint32) (string, bool) {
 func writeToPluginMemory(mod api.Module, data []byte) uint32 {
 	alloc := mod.ExportedFunction("alloc")
 	if alloc == nil {
-		log.Printf("[plugin:%s] missing exported alloc function", mod.Name())
+		log.Printf("[plugin:%s] missing exported alloc function", pluginName(mod))
 		return 0
 	}
 	results, err := alloc.Call(context.Background(), uint64(len(data)))
 	if err != nil || len(results) == 0 {
-		log.Printf("[plugin:%s] alloc failed: %v", mod.Name(), err)
+		log.Printf("[plugin:%s] alloc failed: %v", pluginName(mod), err)
 		return 0
 	}
 	ptr := uint32(results[0])
 	if !mod.Memory().Write(ptr, data) {
-		log.Printf("[plugin:%s] memory write failed at ptr=%d", mod.Name(), ptr)
+		log.Printf("[plugin:%s] memory write failed at ptr=%d", pluginName(mod), ptr)
 		return 0
 	}
 	return ptr
@@ -216,7 +222,7 @@ func freePluginMemory(ctx context.Context, mod api.Module, ptr uint32, length ui
 	if free != nil {
 		_, err := free.Call(ctx, uint64(ptr), uint64(length))
 		if err != nil {
-			log.Printf("[plugin:%s] failed to free memory: %v", mod.Name(), err)
+			log.Printf("[plugin:%s] failed to free memory: %v", pluginName(mod), err)
 		}
 	}
 }
