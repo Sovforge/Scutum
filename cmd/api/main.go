@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -397,14 +396,6 @@ func main() {
 	// --- Router ---
 	apiMux := http.NewServeMux()
 
-	registrar := plugin.NewRouteRegistrar(apiMux, pluginRuntime)
-	ctx = context.WithValue(ctx, plugin.RegistrarKey{}, registrar)
-
-	// FIX: Pass registrar here
-	if err := loadPlugins(ctx, pluginRuntime, db, registrar); err != nil {
-		logger.Fatal("load plugins failed", "error", err)
-	}
-
 	// Pass logger to handlers that need it
 	handlers.SetLogger(logger)
 
@@ -414,6 +405,21 @@ func main() {
 		// Ensure that the authentication middleware runs before the permission check.
 		// This populates the user context needed by auth.Require.
 		return authMW(auth.Require(db, resource, action)(http.HandlerFunc(h)))
+	}
+
+	// --- Plugins ---
+	// Plugin routes (/api/plugin/{name}/...) need an authenticated caller:
+	// plugins:read for safe methods, plugins:write for everything else.
+	registrar := plugin.NewRouteRegistrar(apiMux, pluginRuntime, func(method string, h http.Handler) http.Handler {
+		action := "write"
+		if method == http.MethodGet || method == http.MethodHead {
+			action = "read"
+		}
+		return require("plugins", action, h.ServeHTTP)
+	})
+	ctx = context.WithValue(ctx, plugin.RegistrarKey{}, registrar)
+	if err := loadPlugins(ctx, pluginRuntime, db, registrar); err != nil {
+		logger.Fatal("load plugins failed", "error", err)
 	}
 
 	// requireDocker wraps require() and additionally checks that the Docker
@@ -449,7 +455,7 @@ func main() {
 	wgCtrl.SecretsDir = secretsDir
 	wgCtrl.SetPeerStore(db)
 	wgCtrl.SetEndpointStore(db)
-	pluginCtrl := handlers.NewPluginHandler(pluginRuntime, registrar)
+	pluginCtrl := handlers.NewPluginHandler(pluginRuntime, registrar, db)
 	authCtrl := handlers.NewAuthHandler(db, jwtSecret)
 	nodeCtrl := handlers.NewNodeHandler(db)
 	meshKeepalive := func(ctx context.Context) int {
@@ -1096,26 +1102,32 @@ func main() {
 }
 
 func initLogger() *utils.Logger {
-	level := slog.LevelInfo
-	if os.Getenv("LOG_LEVEL") == "debug" {
-		level = slog.LevelDebug
-	}
+	level, levelErr := utils.ParseLogLevel(os.Getenv("LOG_LEVEL"))
 	auditEnabled := os.Getenv("AUDIT_ENABLED") == "true"
-	return utils.InitLogger(level, auditEnabled)
+	l := utils.InitLogger(level, auditEnabled)
+	if levelErr != nil {
+		l.Warn("invalid LOG_LEVEL, using info", "error", levelErr)
+	}
+	return l
 }
 
+// getDataDir and getSecretsDir default to directories next to where Scutum is
+// started. Releases up to v0.1.0 defaulted to ../data and ../secrets; an
+// install that still has those and no ./data or ./secrets keeps using them.
 func getDataDir() string {
-	if dir := os.Getenv("DATA_DIR"); dir != "" {
-		return dir
+	dir, legacy := utils.ResolveDir(os.Getenv("DATA_DIR"), "./data", "../data")
+	if legacy {
+		logger.Warn("using legacy data directory ../data; set DATA_DIR to keep this location, or move it to ./data", "dir", dir)
 	}
-	return "../data"
+	return dir
 }
 
 func getSecretsDir() string {
-	if dir := os.Getenv("SECRETS_DIR"); dir != "" {
-		return dir
+	dir, legacy := utils.ResolveDir(os.Getenv("SECRETS_DIR"), "./secrets", "../secrets")
+	if legacy {
+		logger.Warn("using legacy secrets directory ../secrets; set SECRETS_DIR to keep this location, or move it to ./secrets", "dir", dir)
 	}
-	return "../secrets"
+	return dir
 }
 
 func initKMS(ctx context.Context, secretsDir string) (kms.Provider, error) {
@@ -1442,7 +1454,12 @@ func tracingMiddleware(l *utils.Logger, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		traceID := utils.NewTraceID()
+		// Continue the caller's trace (e.g. the hub relaying to this node)
+		// when it sent a valid W3C traceparent; otherwise start a new one.
+		traceID, parentSpanID, ok := utils.ParseTraceparent(r.Header.Get(utils.TraceparentHeader))
+		if !ok {
+			traceID, parentSpanID = utils.NewTraceID(), ""
+		}
 		spanID := utils.NewSpanID()
 		ctx := utils.WithTraceContext(r.Context(), traceID, spanID)
 		start := time.Now()
@@ -1456,16 +1473,17 @@ func tracingMiddleware(l *utils.Logger, next http.Handler) http.Handler {
 			errMsg = fmt.Sprintf("HTTP %d", rw.statusCode)
 		}
 		utils.AppendSpan(utils.TraceEntry{
-			TraceID:    traceID,
-			SpanID:     spanID,
-			Name:       r.Method + " " + r.URL.Path,
-			Service:    "scutum",
-			Kind:       "server",
-			Time:       start,
-			DurationMs: elapsed.Milliseconds(),
-			Status:     status,
-			Error:      errMsg,
-			Source:     "internal",
+			TraceID:      traceID,
+			SpanID:       spanID,
+			ParentSpanID: parentSpanID,
+			Name:         r.Method + " " + r.URL.Path,
+			Service:      "scutum",
+			Kind:         "server",
+			Time:         start,
+			DurationMs:   elapsed.Milliseconds(),
+			Status:       status,
+			Error:        errMsg,
+			Source:       "internal",
 			Attributes: map[string]string{
 				"http.method":      r.Method,
 				"http.route":       r.URL.Path,
