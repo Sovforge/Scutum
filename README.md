@@ -322,8 +322,12 @@ Once reconciled, both resources expose status:
 ```bash
 kubectl get scutumhub hub -n scutum -o wide
 kubectl get scutumnode edge-london -n scutum -o wide
-# PHASE column shows: Pending → Provisioning → Ready
 ```
+
+| Resource | Phases |
+|---|---|
+| `ScutumHub` | `Pending` (StatefulSet or WireGuard load balancer not ready yet) → `Running`, or `Error` |
+| `ScutumNode` | `Enrolling` (creating the node through the hub API) → `Configuring` (edge pod starting and connecting to the hub) → `Running`, or `Error` |
 
 ---
 
