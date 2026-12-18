@@ -247,7 +247,7 @@ helm upgrade --install scutum ./helm/scutum \
 | **HA (replicas > 1)** | Requires an external database (`database.url`). SQLite is single-writer only. |
 | **Docker features** | Disabled by default. Set `docker.enabled: true` only on nodes where Docker (not containerd) is the runtime — the socket is mounted as a `hostPath`. |
 | **NAT roaming** | Edge nodes (e.g. laptops) send a WireGuard keepalive to the hub every 25 seconds, so when a node's public IP or NAT mapping changes the hub picks up the new endpoint from the next packet, and the tunnel recovers without a restart. Each edge also registers its endpoint with the hub once at startup. |
-| **Hub-and-spoke routing** | For two edge nodes behind different NATs to reach each other, configure their WireGuard `AllowedIPs` to include the full mesh CIDR — traffic is relayed through the hub. |
+| **Hub relay fallback** | Edge nodes connect to each other directly (see [Architecture](#architecture)). For the hub relay to work when a direct path can't be opened, set each edge's hub `AllowedIPs` to the full mesh CIDR. |
 
 ### Running the tests
 
@@ -339,7 +339,7 @@ It is a single statically-linked binary designed for engineers who want to manag
 
 ## 🧩 Core Concepts
 
-- **Hub**: A node with a public IP that coordinates P2P introductions and NAT traversal. Any $5/mo VPS works — the Hub signals peers but does not relay traffic once the mesh is up.
+- **Hub**: A node with a public IP that every Remote connects to. It introduces Remotes to each other and relays traffic only when two Remotes can't reach each other directly. Any $5/mo VPS works.
 - **Remote**: A node (behind NAT/Firewall) that establishes outbound-only connections to a Hub.
 - **Mesh**: The WireGuard-based encrypted overlay connecting all nodes.
 - **Store**: The encrypted state engine (SQLite/Postgres) residing within your perimeter.
@@ -348,16 +348,27 @@ It is a single statically-linked binary designed for engineers who want to manag
 
 ## 🏗️ Architecture
 
-Scutum turns any set of nodes into an encrypted mesh. Unlike traditional VPNs, there is no central relay—data and control flow directly between peers.
+Scutum turns any set of nodes into an encrypted WireGuard mesh where Remotes talk to each other directly.
 
-**The Hub Requirement:** To facilitate P2P connections without relying on third-party STUN/TURN services, at least one node (the **Hub**) must have a **publicly accessible IP**. The Hub acts as the signaling point to allow peers behind CGNAT or strict firewalls to find each other. Once connected, traffic is strictly P2P.
+**The Hub Requirement:** Remotes only ever dial out, so at least one node (the **Hub**) must have a **publicly accessible IP**. No third-party STUN/TURN service is involved.
+
+**How direct connections are made:**
+
+1. Every Remote opens a WireGuard tunnel to the Hub. The Hub sees the public address and port each Remote's NAT assigned to that tunnel.
+2. Every 30 seconds, and immediately when network policies change, the Hub sends each Remote a signed list of the other Remotes: their public key, that observed address, and their mesh IP.
+3. Each Remote adds the others as direct WireGuard peers. Both ends send handshakes to each other's observed address at the same time, which opens a path through most home, office and cloud NATs.
+4. If a direct peer hasn't completed a handshake within 90 seconds, or its handshake goes stale, the Remote removes it and traffic for that node goes through the Hub again. The direct path is retried every 10 minutes.
+
+`GET /api/mesh/status` shows the current path to each peer (`direct`, `connecting` or `relayed`) on a Remote, and the last push to each Remote on the Hub.
+
+> **Network policies and direct paths:** policies are enforced on the Hub's forwarding path. While any policy is enabled, or default-deny is on, the Hub hands out no direct peers, so all Remote-to-Remote traffic goes through the Hub and every policy applies.
 
 *Multiple Hubs can be designated for High-Availability (HA) mesh coordination.*
 
 ```mermaid
 graph TD
     subgraph internet["Internet"]
-        HUB["Hub Node\n(Public IP - Signaling)"]
+        HUB["Hub Node\n(Public IP - Introductions & relay fallback)"]
     end
 
     subgraph siteA["Site A (NAT/CGNAT)"]
@@ -371,14 +382,14 @@ graph TD
     UI["Control UI"]
 
     UI -- "1. Enroll & approve" --> HUB
-    RA -- "2. Outbound handshake" --> HUB
-    RB -- "2. Outbound handshake" --> HUB
-    HUB -. "3. Exchange WireGuard keys" .-> RA
-    HUB -. "3. Exchange WireGuard keys" .-> RB
+    RA -- "2. Outbound WireGuard tunnel" --> HUB
+    RB -- "2. Outbound WireGuard tunnel" --> HUB
+    HUB -. "3. Signed peer list (keys + observed endpoints)" .-> RA
+    HUB -. "3. Signed peer list (keys + observed endpoints)" .-> RB
     RA == "4. Direct P2P - WireGuard - E2E Encrypted" ==> RB
 ```
 
-> The Hub brokers the initial handshake only. Once peers have exchanged keys, all data flows directly between them — the Hub is not in the data path.
+> Once a direct path is up, data between two Remotes flows straight between them and the Hub is not in the data path. The Hub only carries their traffic when no direct path can be opened (for example, both Remotes behind symmetric NATs) or while network policies are in force.
 
 ## 🎯 Who is Scutum for?
 
@@ -417,7 +428,7 @@ Cloud-managed services offer convenience but introduce vendor lock-in, reliance 
 
 ### Prerequisites
 - **Docker**: The only requirement for deployment.
-- **Public IP**: At least one node (the Hub) requires a public-facing IP to coordinate the mesh. Any minimal VPS ($5/mo DigitalOcean, Hetzner CX11, etc.) is sufficient — the Hub signals peers but does not relay data traffic.
+- **Public IP**: At least one node (the Hub) requires a public-facing IP to coordinate the mesh. Any minimal VPS ($5/mo DigitalOcean, Hetzner CX11, etc.) is sufficient — the Hub only relays traffic between Remotes that can't connect directly.
 - **Kernel Module (Optional)**: For maximum performance, ensure `wireguard` is loaded on the host. If missing, the container automatically installs and configures `wireguard-go` as a fallback.
 
 ### Multi-Runtime Workload Deployment
