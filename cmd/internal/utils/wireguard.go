@@ -210,6 +210,24 @@ func GetPeerEndpoint(ifaceName, publicKey string) (string, error) {
 	return "", fmt.Errorf("peer not found in wg show endpoints")
 }
 
+// GetPeerEndpoints returns the current endpoint of every peer on the interface
+// that has one, keyed by public key.
+func GetPeerEndpoints(ifaceName string) (map[string]string, error) {
+	out, err := DefaultCommandRunner.Output("wg", "show", ifaceName, "endpoints")
+	if err != nil {
+		return nil, fmt.Errorf("wg show endpoints: %w", err)
+	}
+	endpoints := make(map[string]string)
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[1] == "(none)" {
+			continue
+		}
+		endpoints[fields[0]] = fields[1]
+	}
+	return endpoints, nil
+}
+
 func DeleteInterface(name string) error {
 	runner := DefaultCommandRunner
 	return runner.Run("ip", "link", "delete", name)

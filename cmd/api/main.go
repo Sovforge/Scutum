@@ -80,7 +80,22 @@ func main() {
 	// --- Store ---
 	var dbConfig interface{}
 	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL != "" {
+	dbKeyPath := filepath.Join(secretsDir, store.DBKeyFile)
+	sqliteConfig := func(path string) interface{} {
+		key, err := sqliteEncryptionKey(ctx, kmsProvider, path, dbKeyPath)
+		if err != nil {
+			logger.Fatal("database encryption failed", "error", err)
+		}
+		return store.Config{Driver: store.DriverSQLite, DSN: path, EncryptionKey: key}
+	}
+	if dbURL != "" && !strings.HasPrefix(dbURL, "file:") && !strings.Contains(dbURL, "://") {
+		// Plain SQLite path: eligible for encryption.
+		dbConfig = sqliteConfig(dbURL)
+		logger.Info("using sqlite store", "path", dbURL)
+	} else if dbURL != "" {
+		if os.Getenv("DB_ENCRYPTION") == "true" {
+			logger.Warn("DB_ENCRYPTION only applies to a SQLite file path in DATA_DIR or DATABASE_URL; ignoring it")
+		}
 		if strings.HasPrefix(dbURL, "postgres://") || strings.HasPrefix(dbURL, "postgresql://") {
 			dbConfig = store.Config{
 				Driver: store.DriverPostgres,
@@ -99,7 +114,7 @@ func main() {
 		}
 	} else {
 		dbPath := filepath.Join(dataDir, "scutum.db")
-		dbConfig = dbPath
+		dbConfig = sqliteConfig(dbPath)
 		logger.Info("using sqlite store", "path", dbPath)
 	}
 
@@ -181,7 +196,8 @@ func main() {
 	}
 
 	isLeader := false
-	if complete, _ := db.IsSetupComplete(ctx); complete {
+	setupCompleteAtStart, _ := db.IsSetupComplete(ctx)
+	if setupCompleteAtStart {
 		acquired, err := db.AcquireHubLease(ctx, holderID, leaseTTL)
 		if err != nil {
 			logger.Error("hub lease acquisition error, continuing as follower", "error", err)
@@ -229,7 +245,6 @@ func main() {
 			logger.Info("another hub instance holds the leader lease; running as follower (API-only)")
 		}
 	}
-	_ = isLeader // used to gate wg-specific tasks if needed in the future
 
 	// --- TLS Configuration ---
 	certFile := os.Getenv("CERT_FILE")
@@ -516,6 +531,9 @@ func main() {
 		if err := db.RotateKeys(ctx, oldProvider); err != nil {
 			logger.Warn("key rotation during setup failed — secrets may be unreadable after restart", "error", err)
 		}
+		if err := store.ResealDBKey(ctx, oldProvider, newProvider, dbKeyPath); err != nil {
+			logger.Error("re-sealing the database key failed — the encrypted database may not open after restart", "error", err)
+		}
 		logger.Info("kms provider switched", "provider", newProvider.Name())
 		if hubKeyErr == nil && len(hubKey) > 0 {
 			auth.SetHubHMACKey(hubKey)
@@ -713,6 +731,44 @@ func main() {
 	// and, over the HMAC-signed hub-to-node channel, on every other node.
 	apiMux.Handle("POST /network/policy/apply", require("network", "write", networkPolicyCtrl.HandleApplyLocal))
 
+	// Direct edge-to-edge mesh. The hub pushes each edge the other edges'
+	// public endpoints; edges peer with each other directly and fall back to
+	// the hub relay when the direct path fails. Both halves run on every
+	// install and check the install type themselves, since setup can finish
+	// after startup.
+	isFollower := setupCompleteAtStart && !isLeader
+	meshPusher := handlers.NewMeshPusher(db,
+		func(ctx context.Context) bool {
+			it, err := db.GetInstallType(ctx)
+			return err == nil && it == store.InstallHub && !isFollower
+		},
+		func() (map[string]string, error) { return utils.GetPeerEndpoints("wg0") },
+	)
+	meshPusher.Start(ctx, 30*time.Second)
+	handlers.SetMeshPolicyHook(meshPusher.Trigger)
+	meshReconciler := sync.NewMeshReconciler(sync.MeshConfig{
+		IfaceName: "wg0",
+		SelfKey: func() string {
+			out, err := utils.DefaultCommandRunner.Output("wg", "show", "wg0", "public-key")
+			if err != nil {
+				return ""
+			}
+			return strings.TrimSpace(string(out))
+		},
+	}, wgChecker)
+	meshReconciler.Start(ctx, 30*time.Second)
+	meshEdgeCtrl := handlers.NewMeshEdgeHandler(func(ctx context.Context) ([]byte, error) {
+		return db.GetSecret(ctx, "hub_hmac_key")
+	}, meshReconciler)
+	apiMux.Handle("POST /mesh/peers", require("network", "write", meshEdgeCtrl.HandleApply))
+	apiMux.Handle("GET /mesh/status", require("network", "read", func(w http.ResponseWriter, r *http.Request) {
+		if it, err := db.GetInstallType(r.Context()); err == nil && it == store.InstallHub {
+			meshPusher.HandleStatus(w, r)
+			return
+		}
+		meshEdgeCtrl.HandleStatus(w, r)
+	}))
+
 	// Plugin management
 	apiMux.Handle("POST /plugins/load", require("plugins", "admin", pluginCtrl.HandleLoad))
 	apiMux.Handle("POST /plugins/upload", require("plugins", "admin", pluginCtrl.HandleUpload))
@@ -739,7 +795,7 @@ func main() {
 	apiMux.Handle("GET /kubernetes/{ns}/pods/{name}/metrics-scrape", require("kubernetes", "read", kubernetesCtrl.HandlePodMetricsScrape))
 
 	// Sync (push config to edges)
-	syncCtrl := handlers.NewSyncHandler(db, pusher, clientTLSConfig)
+	syncCtrl := handlers.NewSyncHandler(db, pusher, meshPusher, clientTLSConfig)
 	apiMux.Handle("POST /sync/push", require("sync", "write", syncCtrl.HandlePush))
 	apiMux.Handle("POST /sync/register-edge", require("sync", "admin", syncCtrl.HandleRegisterEdge))
 
@@ -1128,6 +1184,27 @@ func getSecretsDir() string {
 		logger.Warn("using legacy secrets directory ../secrets; set SECRETS_DIR to keep this location, or move it to ./secrets", "dir", dir)
 	}
 	return dir
+}
+
+// sqliteEncryptionKey returns the key to open the SQLite database at dbPath
+// with, or nil to open it unencrypted. DB_ENCRYPTION=true turns encryption on;
+// once a key file exists it stays on.
+func sqliteEncryptionKey(ctx context.Context, provider kms.Provider, dbPath, keyPath string) ([]byte, error) {
+	setup, err := store.PrepareSQLiteEncryption(ctx, provider, dbPath, keyPath, os.Getenv("DB_ENCRYPTION") == "true")
+	if err != nil {
+		return nil, err
+	}
+	if setup.Key == nil {
+		return nil, nil
+	}
+	if setup.KeyCreated {
+		logger.Warn("generated a new database encryption key — back it up together with your KMS configuration; without it the database cannot be read", "key_file", keyPath)
+	}
+	if setup.BackupPath != "" {
+		logger.Warn("encrypted the existing database; the unencrypted original was kept — delete it once you've confirmed everything works", "backup", setup.BackupPath)
+	}
+	logger.Info("sqlite database encrypted at rest", "key_file", keyPath)
+	return setup.Key, nil
 }
 
 func initKMS(ctx context.Context, secretsDir string) (kms.Provider, error) {

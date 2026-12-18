@@ -274,7 +274,7 @@ helm upgrade --install scutum ./helm/scutum \
 | **HA (replicas > 1)** | Requires an external database (`database.url`). SQLite is single-writer only. |
 | **Docker features** | Disabled by default. Set `docker.enabled: true` only on nodes where Docker (not containerd) is the runtime — the socket is mounted as a `hostPath`. |
 | **NAT roaming** | Edge nodes (e.g. laptops) send a WireGuard keepalive to the hub every 25 seconds, so when a node's public IP or NAT mapping changes the hub picks up the new endpoint from the next packet, and the tunnel recovers without a restart. Each edge also registers its endpoint with the hub once at startup. |
-| **Hub-and-spoke routing** | For two edge nodes behind different NATs to reach each other, configure their WireGuard `AllowedIPs` to include the full mesh CIDR — traffic is relayed through the hub. |
+| **Hub relay fallback** | Edge nodes connect to each other directly (see [Architecture](#architecture)). For the hub relay to work when a direct path can't be opened, set each edge's hub `AllowedIPs` to the full mesh CIDR. |
 
 ### Running the tests
 
@@ -366,7 +366,7 @@ It is a single statically-linked binary designed for engineers who want to manag
 
 ## 🧩 Core Concepts
 
-- **Hub**: A node with a public IP that coordinates P2P introductions and NAT traversal. Any $5/mo VPS works — the Hub signals peers but does not relay traffic once the mesh is up.
+- **Hub**: A node with a public IP that every Remote connects to. It introduces Remotes to each other and relays traffic only when two Remotes can't reach each other directly. Any $5/mo VPS works.
 - **Remote**: A node (behind NAT/Firewall) that establishes outbound-only connections to a Hub.
 - **Mesh**: The WireGuard-based encrypted overlay connecting all nodes.
 - **Store**: The encrypted state engine (SQLite/Postgres) residing within your perimeter.
@@ -375,16 +375,27 @@ It is a single statically-linked binary designed for engineers who want to manag
 
 ## 🏗️ Architecture
 
-Scutum turns any set of nodes into an encrypted mesh. Unlike traditional VPNs, there is no central relay—data and control flow directly between peers.
+Scutum turns any set of nodes into an encrypted WireGuard mesh where Remotes talk to each other directly.
 
-**The Hub Requirement:** To facilitate P2P connections without relying on third-party STUN/TURN services, at least one node (the **Hub**) must have a **publicly accessible IP**. The Hub acts as the signaling point to allow peers behind CGNAT or strict firewalls to find each other. Once connected, traffic is strictly P2P.
+**The Hub Requirement:** Remotes only ever dial out, so at least one node (the **Hub**) must have a **publicly accessible IP**. No third-party STUN/TURN service is involved.
+
+**How direct connections are made:**
+
+1. Every Remote opens a WireGuard tunnel to the Hub. The Hub sees the public address and port each Remote's NAT assigned to that tunnel.
+2. Every 30 seconds, and immediately when network policies change, the Hub sends each Remote a signed list of the other Remotes: their public key, that observed address, and their mesh IP.
+3. Each Remote adds the others as direct WireGuard peers. Both ends send handshakes to each other's observed address at the same time, which opens a path through most home, office and cloud NATs.
+4. If a direct peer hasn't completed a handshake within 90 seconds, or its handshake goes stale, the Remote removes it and traffic for that node goes through the Hub again. The direct path is retried every 10 minutes.
+
+`GET /api/mesh/status` shows the current path to each peer (`direct`, `connecting` or `relayed`) on a Remote, and the last push to each Remote on the Hub.
+
+> **Network policies and direct paths:** policies are enforced on the Hub's forwarding path. While any policy is enabled, or default-deny is on, the Hub hands out no direct peers, so all Remote-to-Remote traffic goes through the Hub and every policy applies.
 
 *Multiple Hubs can be designated for High-Availability (HA) mesh coordination.*
 
 ```mermaid
 graph TD
     subgraph internet["Internet"]
-        HUB["Hub Node\n(Public IP - Signaling)"]
+        HUB["Hub Node\n(Public IP - Introductions & relay fallback)"]
     end
 
     subgraph siteA["Site A (NAT/CGNAT)"]
@@ -398,14 +409,14 @@ graph TD
     UI["Control UI"]
 
     UI -- "1. Enroll & approve" --> HUB
-    RA -- "2. Outbound handshake" --> HUB
-    RB -- "2. Outbound handshake" --> HUB
-    HUB -. "3. Exchange WireGuard keys" .-> RA
-    HUB -. "3. Exchange WireGuard keys" .-> RB
+    RA -- "2. Outbound WireGuard tunnel" --> HUB
+    RB -- "2. Outbound WireGuard tunnel" --> HUB
+    HUB -. "3. Signed peer list (keys + observed endpoints)" .-> RA
+    HUB -. "3. Signed peer list (keys + observed endpoints)" .-> RB
     RA == "4. Direct P2P - WireGuard - E2E Encrypted" ==> RB
 ```
 
-> The Hub brokers the initial handshake only. Once peers have exchanged keys, all data flows directly between them — the Hub is not in the data path.
+> Once a direct path is up, data between two Remotes flows straight between them and the Hub is not in the data path. The Hub only carries their traffic when no direct path can be opened (for example, both Remotes behind symmetric NATs) or while network policies are in force.
 
 ## 🎯 Who is Scutum for?
 
@@ -422,7 +433,7 @@ graph TD
 - **Zero-Trust Enrollment**: Security is enforced through **explicit manual enrollment**. Nodes are never auto-discovered or auto-trusted.
 - **Enterprise Key Management (KMS)**: Secure master keys via HashiCorp Vault, AWS KMS, GCP, or Azure.
 - **Emergency Recovery**: Uses **Shamir's Secret Sharing (SSS)** for local KMS to split master keys into multiple recovery shares.
-- **Database Agnostic**: Supports encrypted **SQLite** for the edge, plus **PostgreSQL** and **MySQL** for HA clusters.
+- **Database Agnostic**: Supports **SQLite** for the edge (optionally [encrypted at rest](#encrypted-sqlite)), plus **PostgreSQL** and **MySQL** for HA clusters.
 - **Forensic Observability**: Native OpenTelemetry integration for live logs, metrics, and distributed traces: requests the hub relays to a node carry a W3C `traceparent` header, so hub and node spans join into one trace in any OTLP backend.
 - **Live Terminal**: Web-based `exec` access to both **Docker containers** and **Kubernetes pods**, routed directly through the mesh.
 
@@ -444,7 +455,7 @@ Cloud-managed services offer convenience but introduce vendor lock-in, reliance 
 
 ### Prerequisites
 - **Docker**: The only requirement for deployment.
-- **Public IP**: At least one node (the Hub) requires a public-facing IP to coordinate the mesh. Any minimal VPS ($5/mo DigitalOcean, Hetzner CX11, etc.) is sufficient — the Hub signals peers but does not relay data traffic.
+- **Public IP**: At least one node (the Hub) requires a public-facing IP to coordinate the mesh. Any minimal VPS ($5/mo DigitalOcean, Hetzner CX11, etc.) is sufficient — the Hub only relays traffic between Remotes that can't connect directly.
 - **Kernel Module (Optional)**: For maximum performance, ensure `wireguard` is loaded on the host. If missing, the container automatically installs and configures `wireguard-go` as a fallback.
 
 ### Multi-Runtime Workload Deployment
@@ -498,7 +509,8 @@ Environment variables:
 | `PORT` | `8080` | HTTP listen port |
 | `DATA_DIR` | `./data` (`/data` in the Docker image) | Directory for the SQLite database and persistent state. An install from v0.1.0 or earlier that has `../data` and no `./data` keeps using `../data`, with a warning in the log |
 | `SECRETS_DIR` | `./secrets` (`/secrets` in the Docker image) | Directory for TLS keys and KMS configuration. Falls back to an existing `../secrets` the same way as `DATA_DIR` |
-| `DATABASE_URL` | *(unset — uses SQLite)* | Postgres (`postgres://...`) or MySQL (`mysql://...`) DSN |
+| `DATABASE_URL` | *(unset — uses SQLite)* | Postgres (`postgres://...`) or MySQL (`mysql://...`) DSN, or a path to a SQLite file |
+| `DB_ENCRYPTION` | `false` | Set to `true` to encrypt the SQLite database file at rest (see [Encrypted SQLite](#encrypted-sqlite)) |
 | `LOG_LEVEL` | `info` | Log verbosity at startup: `debug`, `info`, `warn`, or `error`. It can also be changed at runtime under **Settings** |
 | `CERT_FILE` | `$SECRETS_DIR/server.crt` | Path to the TLS certificate |
 | `KEY_FILE` | `$SECRETS_DIR/server.key` | Path to the TLS private key |
@@ -511,6 +523,18 @@ Environment variables:
 | `AUDIT_RETENTION_DAYS` | `365` | Days to retain audit log entries (CRA recommends ≥ 1 year) |
 | `HEALER_INTERVAL` | `30s` | How often the mesh healer reconciles peer state (Go duration string) |
 | `PLUGINS_DIR` | `/app/plugins` | Directory where uploaded WASM plugins are stored |
+
+### Encrypted SQLite
+
+Secrets (WireGuard keys, HMAC keys, OIDC client secrets, …) are always sealed by the KMS before they are written to any database. With `DB_ENCRYPTION=true`, the SQLite file itself is encrypted as well, so users, nodes, audit logs and the rest of the state can't be read from a copied disk or volume:
+
+- Every page of the database and its journal is encrypted with [Adiantum](https://github.com/ncruces/go-sqlite3/tree/main/vfs/adiantum) (XChaCha12 + AES), using a random 256-bit key.
+- The key is stored only sealed by the KMS, in `$SECRETS_DIR/db.key`. When the setup wizard switches the KMS provider, the key is re-sealed with the new one.
+- An existing unencrypted database is converted on the first start with `DB_ENCRYPTION=true`. The original is kept next to it as `scutum.db.pre-encryption`; delete it once you've confirmed everything works.
+- Once `db.key` exists, encryption stays on even if `DB_ENCRYPTION` is unset, so the database never becomes unreadable by accident.
+- Backups (`/admin/backups`) copy the encrypted file as is. To restore one you need `db.key` **and** the KMS it was sealed with (for the default local KMS, `$SECRETS_DIR/master.key`). Back up `$SECRETS_DIR` separately from `$DATA_DIR`.
+
+`DB_ENCRYPTION` applies to SQLite only. For PostgreSQL and MySQL, use the database server's own encryption at rest.
 
 ---
 
