@@ -465,10 +465,10 @@ Environment variables:
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `PORT` | `8080` | HTTP listen port |
-| `DATA_DIR` | `./data` | Directory for the SQLite database and persistent state |
-| `SECRETS_DIR` | `./secrets` | Directory for TLS keys and KMS configuration |
+| `DATA_DIR` | `./data` (`/data` in the Docker image) | Directory for the SQLite database and persistent state. An install from v0.1.0 or earlier that has `../data` and no `./data` keeps using `../data`, with a warning in the log |
+| `SECRETS_DIR` | `./secrets` (`/secrets` in the Docker image) | Directory for TLS keys and KMS configuration. Falls back to an existing `../secrets` the same way as `DATA_DIR` |
 | `DATABASE_URL` | *(unset — uses SQLite)* | Postgres (`postgres://...`) or MySQL (`mysql://...`) DSN |
-| `LOG_LEVEL` | `info` | Log verbosity: `debug`, `info`, `warn`, or `error` |
+| `LOG_LEVEL` | `info` | Log verbosity at startup: `debug`, `info`, `warn`, or `error`. It can also be changed at runtime under **Settings** |
 | `CERT_FILE` | `$SECRETS_DIR/server.crt` | Path to the TLS certificate |
 | `KEY_FILE` | `$SECRETS_DIR/server.key` | Path to the TLS private key |
 | `CA_CERT_FILE` | *(unset)* | Path to a CA certificate to enable mTLS client verification |

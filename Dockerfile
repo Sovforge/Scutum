@@ -34,6 +34,10 @@ RUN CGO_ENABLED=0 go install golang.zx2c4.com/wireguard@latest && \
 FROM alpine:3.21
 RUN apk add --no-cache curl wireguard-tools iproute2
 WORKDIR /app
+# Keep data and secrets on the /data and /secrets volumes even when the
+# container is started without these set.
+ENV DATA_DIR=/data \
+    SECRETS_DIR=/secrets
 COPY --from=builder /app/scutum /app/scutum
 COPY --from=sbom /app/sbom.json /app/sbom.json
 COPY --from=wireguard-go /go/bin/wireguard-go /usr/local/bin/wireguard-go
