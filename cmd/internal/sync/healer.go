@@ -34,6 +34,9 @@ type ServiceEntry struct {
 
 // WGPeer is a WireGuard peer the healer monitors.
 type WGPeer struct {
+	// NodeID is the node this peer belongs to, if known. Only used to identify
+	// the peer in OnPeerStateChange.
+	NodeID     string
 	IfaceName  string
 	PublicKey  string
 	Endpoint   string
@@ -78,6 +81,15 @@ type HealerConfig struct {
 
 	// Logger is used for all healer output. Defaults to slog.Default().
 	Logger *slog.Logger
+
+	// OnPeerStateChange, if set, is called when a peer goes from reachable to
+	// unreachable (online=false) or back (online=true). It is not called for a
+	// peer's first observed state. It must not block.
+	OnPeerStateChange func(peer WGPeer, online bool)
+
+	// OnServiceRestart, if set, is called after the healer restarts an unhealthy
+	// service. err is the restart error, or nil on success. It must not block.
+	OnServiceRestart func(service string, err error)
 }
 
 func (c *HealerConfig) setDefaults() {
@@ -113,8 +125,9 @@ type Healer struct {
 	services         []ServiceEntry
 	backoffs         map[string]time.Duration
 	lastAttemptAt    map[string]time.Time
-	lastUsedEndpoint map[string]string // key: "ifaceName:pubkey"
+	lastUsedEndpoint map[string]string    // key: "ifaceName:pubkey"
 	lastReAddAt      map[string]time.Time // key: "ifaceName:pubkey"
+	peerOnline       map[string]bool      // key: "ifaceName:pubkey"
 	cancel           context.CancelFunc
 	stopped          sync.WaitGroup
 }
@@ -130,6 +143,7 @@ func NewHealer(cfg HealerConfig, wgCheck WGChecker) *Healer {
 		lastAttemptAt:    make(map[string]time.Time),
 		lastUsedEndpoint: make(map[string]string),
 		lastReAddAt:      make(map[string]time.Time),
+		peerOnline:       make(map[string]bool),
 	}
 }
 
@@ -220,6 +234,7 @@ func (h *Healer) healPeer(ctx context.Context, peer WGPeer) {
 	defer cancel()
 
 	age, err := h.wgCheck.PeerHandshakeAge(checkCtx, peer.IfaceName, peer.PublicKey)
+	h.setPeerState(peer, err == nil && age <= h.cfg.HandshakeMaxAge)
 	if err != nil {
 		h.cfg.Logger.Warn("wg peer unknown, re-adding",
 			"iface", peer.IfaceName,
@@ -325,6 +340,18 @@ func (h *Healer) healPeer(ctx context.Context, peer WGPeer) {
 	}
 }
 
+// setPeerState records whether a peer is reachable and reports transitions.
+func (h *Healer) setPeerState(peer WGPeer, online bool) {
+	key := peer.IfaceName + ":" + peer.PublicKey
+	h.mu.Lock()
+	prev, known := h.peerOnline[key]
+	h.peerOnline[key] = online
+	h.mu.Unlock()
+	if known && prev != online && h.cfg.OnPeerStateChange != nil {
+		h.cfg.OnPeerStateChange(peer, online)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Service healing
 // ---------------------------------------------------------------------------
@@ -361,13 +388,17 @@ func (h *Healer) healService(ctx context.Context, svc ServiceEntry) {
 	defer rcancel()
 
 	metrics.HealerCheckTotal.WithLabelValues("service_fail").Inc()
-	if err := svc.Restart(restartCtx); err != nil {
+	restartErr := svc.Restart(restartCtx)
+	if restartErr != nil {
 		h.cfg.Logger.Error("service restart failed",
 			"service", svc.Name,
-			"err", err,
+			"err", restartErr,
 		)
 	} else {
 		h.cfg.Logger.Info("service restarted", "service", svc.Name)
+	}
+	if h.cfg.OnServiceRestart != nil {
+		h.cfg.OnServiceRestart(svc.Name, restartErr)
 	}
 
 	h.mu.Lock()
@@ -514,4 +545,3 @@ func safeTruncate(s string, n int) string {
 	}
 	return s[:n] + "..."
 }
-

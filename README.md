@@ -591,19 +591,27 @@ The report covers:
 | **Incidents** | All failed/denied audit events with actor, IP, and path |
 ## 🔔 Webhook Notifications
 
-Scutum can POST a signed JSON payload to any HTTP endpoint when key mesh events occur.
+Scutum can POST a signed JSON payload to any HTTP endpoint when key mesh events occur. Subscribe to `*` to receive every event.
 
 ### Supported events
 
-| Event | Trigger |
-|---|---|
-| `node.enrolled` | A new node is approved and added to the mesh |
-| `node.offline` | The healer marks a node as unreachable |
-| `node.online` | A previously offline node recovers |
-| `healer.service_restart` | The healer restarts a failing service |
-| `audit.critical` | A critical-severity audit event is logged |
-| `user.created` | A new user account is created |
-| `auth.sso_login` | A user authenticates via SSO |
+| Event | Trigger | Payload fields |
+|---|---|---|
+| `node.enrolled` | A node is added with approval off, or a pending node is approved | `node_id`, `node_name`, `node_type`, `address` |
+| `node.offline` | The healer sees a node's WireGuard handshake go stale (older than 3 minutes) | `node_id`, `public_key`, `endpoint` |
+| `node.online` | A node reported offline completes a fresh handshake again | `node_id`, `public_key`, `endpoint` |
+| `healer.service_restart` | The healer restarts a failing service | `service`, `success`, `error` |
+| `audit.critical` | A security-critical action is audited (see below) | `action`, `outcome`, `actor`, `actor_id`, `client_ip`, `path`, `details` |
+| `user.created` | A user account is created by registration, an admin, SCIM or a first SSO login | `user_id`, `username`, `source` (`register`, `admin`, `scim`, `sso`) |
+| `auth.sso_login` | A user signs in through SSO | `user_id`, `username`, `provider` |
+| `certificate.expiring` | A TLS certificate is within the expiry warning window (checked daily) | `role`, `subject`, `not_after`, `days_remaining` |
+| `alert.fired` | An alert rule starts firing | `rule_id`, `rule_name`, `severity`, `message` |
+| `alert.resolved` | A firing alert rule clears | `rule_id`, `rule_name`, `severity` |
+| `webhook.test` | You click **Test** on a webhook, or call `POST /api/webhooks/<id>/test` | `message` |
+
+Node state events come from the healer on the node that observes the peer, so a hub reports its remotes, and a remote reports its hub. The first state seen after start-up is not reported, only changes.
+
+These audit actions fire `audit.critical`: `MFA_DISABLED`, `PASSWORD_RESET`, `RECOVERY_CODES_REGENERATED`, `RECOVERY_SHARES_GENERATED`, `RECOVERY_STARTED` / `_COMPLETED` / `_FAILED`, `RECOVERY_REISSUE_STARTED` / `_COMPLETED` / `_FAILED`, `ROLE_CREATED` / `_UPDATED` / `_DELETED`, `USER_DELETED`, `API_KEY_CREATED`, `SECRET_DELETED` and `GITOPS_SYNC_UNAUTHORIZED`.
 
 ### Payload format
 
@@ -611,7 +619,7 @@ Scutum can POST a signed JSON payload to any HTTP endpoint when key mesh events 
 {
   "type": "node.enrolled",
   "timestamp": "2026-05-29T12:00:00Z",
-  "payload": { "node_id": "...", "name": "edge-london" }
+  "payload": { "node_id": "...", "node_name": "edge-london", "node_type": "remote", "address": "203.0.113.7:8081" }
 }
 ```
 

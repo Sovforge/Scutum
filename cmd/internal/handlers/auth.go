@@ -83,6 +83,7 @@ func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "username already exists", http.StatusConflict)
 		return
 	}
+	emitUserCreated(id, req.Username, "register")
 
 	// Generate recovery codes and store their hashes.
 	plainCodes := make([]string, auth.RecoveryCodeCount)
