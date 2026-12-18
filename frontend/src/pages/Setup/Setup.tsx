@@ -12,7 +12,7 @@ import { useToast } from '../../components/ui/Toast/ToastProvider'
 import { ApiError, decodeJoinToken, getSetupStatus, runSetup, type SetupRequest, type SetupResponse } from '../../lib/api'
 import styles from './Setup.module.css'
 
-type InstallType = 'hub' | 'remote' | 'combined'
+type InstallType = 'hub' | 'remote'
 type KmsProvider = 'local' | 'vault' | 'aws' | 'gcp' | 'azure'
 
 const HUB_FLOW = [
@@ -32,7 +32,6 @@ const REMOTE_FLOW = [
 const INSTALL_TYPE_OPTIONS = [
   { value: 'hub', label: 'Hub — accepts inbound peers, must have a public IP/port' },
   { value: 'remote', label: 'Remote — connects outbound to a hub, no public IP needed' },
-  { value: 'combined', label: 'Combined — acts as a hub and can connect upstream to another hub' },
 ] as const
 
 const KMS_PROVIDER_OPTIONS = [
@@ -133,7 +132,7 @@ function Setup() {
       return
     }
     if (installType !== 'remote' && !listenPort) {
-      setMeshError('Listen port is required for hub and combined installs.')
+      setMeshError('Listen port is required for hub installs.')
       return
     }
     if (installType === 'remote') {
@@ -443,38 +442,30 @@ function Setup() {
 
           {installType !== 'hub' && (
             <>
-              {installType === 'combined' && (
-                <Callout variant="info">
-                  For combined mode, upstream hub connection is <strong>optional</strong>. Leave
-                  blank to run as a standalone hub.
-                </Callout>
-              )}
-              {installType === 'remote' && (
-                <TextField
-                  label="Join token (from the hub's Nodes → Enroll peer)"
-                  id="joinToken"
-                  value={joinToken}
-                  onChange={(e) => onJoinTokenChange(e.target.value)}
-                  placeholder="scutum-join-v1.…"
-                  hint={joinTokenNote || 'Paste a join token to fill in everything below and enroll this node automatically.'}
-                />
-              )}
               <TextField
-                label={`Hub endpoint (host:port${installType === 'combined' ? ' — optional' : ''})`}
+                label="Join token (from the hub's Nodes → Enroll peer)"
+                id="joinToken"
+                value={joinToken}
+                onChange={(e) => onJoinTokenChange(e.target.value)}
+                placeholder="scutum-join-v1.…"
+                hint={joinTokenNote || 'Paste a join token to fill in everything below and enroll this node automatically.'}
+              />
+              <TextField
+                label="Hub endpoint (host:port)"
                 id="hubEndpoint"
                 value={hubEndpoint}
                 onChange={(e) => setHubEndpoint(e.target.value)}
                 placeholder="1.2.3.4:51820"
               />
               <TextField
-                label={`Hub public key${installType === 'combined' ? ' (optional)' : ''}`}
+                label="Hub public key"
                 id="hubPublicKey"
                 value={hubPublicKey}
                 onChange={(e) => setHubPublicKey(e.target.value)}
                 placeholder="Base64-encoded WireGuard public key"
               />
               <TextField
-                label={`Hub allowed IPs${installType === 'combined' ? ' (optional)' : ''}`}
+                label="Hub allowed IPs"
                 id="hubAllowedIPs"
                 value={hubAllowedIPs}
                 onChange={(e) => setHubAllowedIPs(e.target.value)}

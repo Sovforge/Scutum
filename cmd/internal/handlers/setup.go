@@ -161,9 +161,9 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch store.InstallType(req.InstallType) {
-	case store.InstallHub, store.InstallRemote, store.InstallCombined:
+	case store.InstallHub, store.InstallRemote:
 	default:
-		http.Error(w, "install_type must be hub, remote, or combined", http.StatusBadRequest)
+		http.Error(w, "install_type must be hub or remote", http.StatusBadRequest)
 		return
 	}
 
@@ -460,7 +460,7 @@ func (h *SetupHandler) setupWireGuard(ctx context.Context, req setupRequest) (*w
 		Address:    wg.Address,
 		MTU:        wg.MTU,
 	}
-	if installType == store.InstallHub || installType == store.InstallCombined {
+	if installType == store.InstallHub {
 		cfg.Port = wg.ListenPort
 	}
 
@@ -507,23 +507,6 @@ func (h *SetupHandler) setupWireGuard(ctx context.Context, req setupRequest) (*w
 		})
 		if wg.HubAPIAddress != "" {
 			_ = h.store.SetSecret(ctx, "hub_api_address", []byte(wg.HubAPIAddress))
-		}
-	case store.InstallCombined:
-		if wg.HubEndpoint != "" && wg.HubPublicKey != "" {
-			if err := utils.AddPeer("wg0", wg.HubPublicKey, wg.HubEndpoint, wg.HubAllowedIPs, 25); err != nil {
-				return nil, fmt.Errorf("add hub as peer: %w", err)
-			}
-			hubAPIAddr := resolveHubAPIAddr(wg)
-			_ = h.store.CreateNode(ctx, store.NodeRecord{
-				ID: "hub", Name: "hub", Type: "hub",
-				Address: hubAPIAddr, PublicKey: wg.HubPublicKey,
-			})
-			_ = h.store.UpsertWGPeer(ctx, store.WGPeerRecord{
-				NodeID: "hub", Endpoint: wg.HubEndpoint, AllowedIPs: wg.HubAllowedIPs,
-			})
-			if wg.HubAPIAddress != "" {
-				_ = h.store.SetSecret(ctx, "hub_api_address", []byte(wg.HubAPIAddress))
-			}
 		}
 	}
 
@@ -582,9 +565,9 @@ func validateWireGuardConfig(req setupRequest) error {
 	}
 
 	switch installType {
-	case store.InstallHub, store.InstallCombined:
+	case store.InstallHub:
 		if wg.ListenPort == 0 {
-			return fmt.Errorf("listen_port is required for hub and combined installs")
+			return fmt.Errorf("listen_port is required for hub installs")
 		}
 		if wg.ListenPort < 1 || wg.ListenPort > 65535 {
 			return fmt.Errorf("listen_port must be between 1 and 65535")

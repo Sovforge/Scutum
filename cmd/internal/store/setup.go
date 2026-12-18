@@ -8,10 +8,36 @@ import (
 type InstallType string
 
 const (
-	InstallHub      InstallType = "hub"
-	InstallRemote   InstallType = "remote"
-	InstallCombined InstallType = "combined"
+	InstallHub    InstallType = "hub"
+	InstallRemote InstallType = "remote"
 )
+
+// legacyInstallCombined was an install type that acted as a hub and could
+// also connect upstream to another hub. It no longer exists; see
+// MigrateCombinedInstall.
+const legacyInstallCombined = "combined"
+
+// MigrateCombinedInstall converts a "combined" install, which no longer
+// exists, into a hub (the role it ran: it had the WireGuard listen port and
+// served edges), and any "combined" node records into "remote". It reports
+// whether this install was combined, so the caller can warn that an upstream
+// hub link it may have had is no longer managed.
+func (s *Store) MigrateCombinedInstall(ctx context.Context) (bool, error) {
+	// SQLite and Postgres already reject the type; MySQL has no CHECK.
+	if _, err := s.db.ExecContext(ctx,
+		fmt.Sprintf(`UPDATE nodes SET type = %s WHERE type = %s`, s.ph(1), s.ph(2)),
+		string(InstallRemote), legacyInstallCombined); err != nil {
+		return false, fmt.Errorf("migrate combined nodes: %w", err)
+	}
+	t, err := s.GetInstallType(ctx)
+	if err != nil || t != legacyInstallCombined {
+		return false, nil // not set up yet, or not combined
+	}
+	if err := s.SetInstallType(ctx, InstallHub); err != nil {
+		return false, fmt.Errorf("migrate combined install: %w", err)
+	}
+	return true, nil
+}
 
 func (s *Store) IsSetupComplete(ctx context.Context) (bool, error) {
 	var count int

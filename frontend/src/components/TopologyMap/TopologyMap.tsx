@@ -6,7 +6,7 @@ export type NodeStatus = 'healthy' | 'degraded' | 'offline'
 export type MeshNode = {
   id: string
   name: string
-  role: 'hub' | 'remote' | 'combined'
+  role: 'hub' | 'remote'
   status: NodeStatus
   // Arbitrary position on the globe, just to spread nodes out visually —
   // deliberately not real geolocation. See mockData.ts for why.
