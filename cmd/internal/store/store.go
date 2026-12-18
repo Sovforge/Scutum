@@ -30,6 +30,10 @@ type Config struct {
 	//   Postgres: "host=localhost port=5432 user=orc password=secret dbname=orc sslmode=disable"
 	//   MySQL:    "orc:secret@tcp(localhost:3306)/orc?parseTime=true"
 	DSN string
+
+	// EncryptionKey, SQLite only, opens the database file encrypted at rest.
+	// DSN must then be a plain file path. See LoadOrCreateDBKey.
+	EncryptionKey []byte
 }
 
 // newDriver returns the Driver implementation for the given DriverType.
@@ -72,6 +76,13 @@ func New(ctx context.Context, dsnOrConfig interface{}, kmsProvider kms.Provider)
 	drv, err := newDriver(cfg.Driver)
 	if err != nil {
 		return nil, err
+	}
+	if len(cfg.EncryptionKey) > 0 {
+		sd, ok := drv.(*SQLiteDriver)
+		if !ok {
+			return nil, fmt.Errorf("database encryption is only supported for SQLite")
+		}
+		sd.Key = cfg.EncryptionKey
 	}
 
 	db, err := drv.Open(cfg.DSN)

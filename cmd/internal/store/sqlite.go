@@ -3,15 +3,29 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 
 	_ "modernc.org/sqlite"
 )
 
-type SQLiteDriver struct{}
+type SQLiteDriver struct {
+	// Key, when set, opens the database encrypted at rest (see
+	// sqlite_encryption.go). dsn must then be a plain file path.
+	Key []byte
+}
 
 func (d SQLiteDriver) Open(dsn string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", dsn)
+	var db *sql.DB
+	var err error
+	if d.Key != nil {
+		if strings.HasPrefix(dsn, "file:") || strings.Contains(dsn, "?") {
+			return nil, fmt.Errorf("an encrypted SQLite database needs a plain file path, not %q", dsn)
+		}
+		db, err = sql.Open("sqlite3", sqliteURI(dsn, d.Key))
+	} else {
+		db, err = sql.Open("sqlite", dsn)
+	}
 	if err != nil {
 		return nil, err
 	}
