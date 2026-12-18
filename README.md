@@ -119,7 +119,7 @@ docker run -d \
   --health-timeout 5s \
   --health-start-period 10s \
   --health-retries 3 \
-  ghcr.io/Sovforge/scutum:latest
+  ghcr.io/sovforge/scutum:latest
 ```
 
 Open the UI in your browser (accept the self-signed cert warning):
@@ -149,7 +149,7 @@ docker run -d \
   -e PORT=8081 \
   -e CERT_FILE=/secrets/server.crt \
   -e KEY_FILE=/secrets/server.key \
-  ghcr.io/Sovforge/scutum:latest
+  ghcr.io/sovforge/scutum:latest
 ```
 
 Open the agent's setup wizard at `https://<laptop-ip>:8081`. Leave it on the **Mesh** step for now — it needs values from the hub.
@@ -273,7 +273,7 @@ helm upgrade --install scutum ./helm/scutum \
 | **WireGuard** | Requires `NET_ADMIN` capability and the kernel WireGuard module (built-in since kernel 5.6). The chart adds these automatically. |
 | **HA (replicas > 1)** | Requires an external database (`database.url`). SQLite is single-writer only. |
 | **Docker features** | Disabled by default. Set `docker.enabled: true` only on nodes where Docker (not containerd) is the runtime — the socket is mounted as a `hostPath`. |
-| **NAT roaming** | Edge nodes (e.g. laptops) re-register their WireGuard endpoint with the hub every 2 minutes, so the tunnel recovers automatically after a network change without a restart. |
+| **NAT roaming** | Edge nodes (e.g. laptops) send a WireGuard keepalive to the hub every 25 seconds, so when a node's public IP or NAT mapping changes the hub picks up the new endpoint from the next packet, and the tunnel recovers without a restart. Each edge also registers its endpoint with the hub once at startup. |
 | **Hub-and-spoke routing** | For two edge nodes behind different NATs to reach each other, configure their WireGuard `AllowedIPs` to include the full mesh CIDR — traffic is relayed through the hub. |
 
 ### Running the tests
@@ -349,8 +349,12 @@ Once reconciled, both resources expose status:
 ```bash
 kubectl get scutumhub hub -n scutum -o wide
 kubectl get scutumnode edge-london -n scutum -o wide
-# PHASE column shows: Pending → Provisioning → Ready
 ```
+
+| Resource | Phases |
+|---|---|
+| `ScutumHub` | `Pending` (StatefulSet or WireGuard load balancer not ready yet) → `Running`, or `Error` |
+| `ScutumNode` | `Enrolling` (creating the node through the hub API) → `Configuring` (edge pod starting and connecting to the hub) → `Running`, or `Error` |
 
 ---
 
@@ -419,7 +423,7 @@ graph TD
 - **Enterprise Key Management (KMS)**: Secure master keys via HashiCorp Vault, AWS KMS, GCP, or Azure.
 - **Emergency Recovery**: Uses **Shamir's Secret Sharing (SSS)** for local KMS to split master keys into multiple recovery shares.
 - **Database Agnostic**: Supports encrypted **SQLite** for the edge, plus **PostgreSQL** and **MySQL** for HA clusters.
-- **Forensic Observability**: Native OpenTelemetry integration for live logs, metrics, and distributed P2P traces.
+- **Forensic Observability**: Native OpenTelemetry integration for live logs, metrics, and distributed traces: requests the hub relays to a node carry a W3C `traceparent` header, so hub and node spans join into one trace in any OTLP backend.
 - **Live Terminal**: Web-based `exec` access to both **Docker containers** and **Kubernetes pods**, routed directly through the mesh.
 
 ---
@@ -492,10 +496,10 @@ Environment variables:
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `PORT` | `8080` | HTTP listen port |
-| `DATA_DIR` | `./data` | Directory for the SQLite database and persistent state |
-| `SECRETS_DIR` | `./secrets` | Directory for TLS keys and KMS configuration |
+| `DATA_DIR` | `./data` (`/data` in the Docker image) | Directory for the SQLite database and persistent state. An install from v0.1.0 or earlier that has `../data` and no `./data` keeps using `../data`, with a warning in the log |
+| `SECRETS_DIR` | `./secrets` (`/secrets` in the Docker image) | Directory for TLS keys and KMS configuration. Falls back to an existing `../secrets` the same way as `DATA_DIR` |
 | `DATABASE_URL` | *(unset — uses SQLite)* | Postgres (`postgres://...`) or MySQL (`mysql://...`) DSN |
-| `LOG_LEVEL` | `info` | Log verbosity: `debug`, `info`, `warn`, or `error` |
+| `LOG_LEVEL` | `info` | Log verbosity at startup: `debug`, `info`, `warn`, or `error`. It can also be changed at runtime under **Settings** |
 | `CERT_FILE` | `$SECRETS_DIR/server.crt` | Path to the TLS certificate |
 | `KEY_FILE` | `$SECRETS_DIR/server.key` | Path to the TLS private key |
 | `CA_CERT_FILE` | *(unset)* | Path to a CA certificate to enable mTLS client verification |
@@ -792,22 +796,22 @@ Scutum is designed to be a sustainable project. It is **free for personal use, a
 
 ## 🛡️ Supply Chain Security (CRA Compliance)
 
-In accordance with the **EU Cyber Resilience Act (CRA)**, Scutum provides full transparency into its software supply chain. Every release includes a cryptographically verifiable **Software Bill of Materials (SBOM)** to ensure components are auditable and secure.
+In accordance with the **EU Cyber Resilience Act (CRA)**, Scutum provides full transparency into its software supply chain. Every release image carries a **Software Bill of Materials (SBOM)** and a Sigstore-backed **build-provenance attestation** (`gh attestation verify oci://ghcr.io/sovforge/scutum:latest --repo Sovforge/Scutum`).
 
 ### SBOM Validation
 You can extract and audit the components within the Scutum image using Syft:
 
 ```bash
 # Generate a human-readable list of dependencies
-syft ghcr.io/Sovforge/scutum:latest
+syft ghcr.io/sovforge/scutum:latest
 
 # Export SBOM in CycloneDX format for compliance tools
-syft ghcr.io/Sovforge/scutum:latest -o cyclonedx-json > scutum-sbom.json
+syft ghcr.io/sovforge/scutum:latest -o cyclonedx-json > scutum-sbom.json
 ```
 
-Official images are also scanned for vulnerabilities. You can perform a local scan using `grype`:
+Official images are scanned for vulnerabilities with grype: on every release, where a critical vulnerability with an available fix blocks the release, and again every week against `latest`. Findings are published in the repository's **Security** tab. You can run the same scan locally:
 ```bash
-grype ghcr.io/Sovforge/scutum:latest
+grype ghcr.io/sovforge/scutum:latest
 ```
 
 ---

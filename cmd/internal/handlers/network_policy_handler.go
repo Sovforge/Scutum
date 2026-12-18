@@ -395,7 +395,7 @@ func pushPolicyToNode(ctx context.Context, node store.NodeRecord, body []byte) e
 		req.Header.Set("X-Scutum-Hub-Sig", sig)
 	}
 	client := &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{TLSClientConfig: proxyTLSConfig}}
-	resp, err := client.Do(req)
+	resp, err := doTracedHubRequest(client, req, node.ID)
 	if err != nil {
 		return err
 	}
