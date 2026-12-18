@@ -56,8 +56,12 @@ func proxyToNode(w http.ResponseWriter, r *http.Request, body []byte, ns nodePro
 
 	host := normaliseAddress(node.Address)
 	target := "https://" + host + path
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, target, bytes.NewReader(body))
+	ctx, endSpan := utils.StartClientSpan(r.Context(), "relay "+r.Method+" "+path, map[string]string{
+		"http.method": r.Method, "http.route": path, "scutum.node_id": nodeID,
+	})
+	req, err := http.NewRequestWithContext(ctx, r.Method, target, bytes.NewReader(body))
 	if err != nil {
+		endSpan(0, err)
 		http.Error(w, "proxy setup: "+err.Error(), http.StatusInternalServerError)
 		return true
 	}
@@ -78,6 +82,9 @@ func proxyToNode(w http.ResponseWriter, r *http.Request, body []byte, ns nodePro
 		req.Header.Set("X-Scutum-Hub-Ts", ts)
 		req.Header.Set("X-Scutum-Hub-Sig", sig)
 	}
+	// Replaces any traceparent the browser sent: the node's span is a child
+	// of this relay span.
+	utils.InjectTraceContext(ctx, req.Header)
 
 	client := &http.Client{
 		Timeout:   3 * time.Minute,
@@ -85,10 +92,12 @@ func proxyToNode(w http.ResponseWriter, r *http.Request, body []byte, ns nodePro
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		endSpan(0, err)
 		http.Error(w, "proxy error: "+err.Error(), http.StatusBadGateway)
 		return true
 	}
 	defer resp.Body.Close()
+	defer endSpan(resp.StatusCode, nil) // after the body is relayed
 
 	for k, vs := range resp.Header {
 		for _, v := range vs {
@@ -175,6 +184,9 @@ func proxyWSToNode(w http.ResponseWriter, r *http.Request, ns nodeProxyStore, re
 		sig := hubRequestSig(proxyHMACKey, ts, "GET", remotePath, nil)
 		authHeaders = "X-Scutum-Hub-Ts: " + ts + "\r\nX-Scutum-Hub-Sig: " + sig + "\r\n"
 	}
+	if tp := utils.TraceparentFromContext(r.Context()); tp != "" {
+		authHeaders += utils.TraceparentHeader + ": " + tp + "\r\n"
+	}
 
 	upgradeReq := "GET " + remotePath + " HTTP/1.1\r\n" +
 		"Host: " + host + "\r\n" +
@@ -224,4 +236,22 @@ func hubRequestSig(key []byte, ts, method, path string, _ []byte) string {
 	mac := hmac.New(sha256.New, key)
 	fmt.Fprintf(mac, "%s\n%s\n%s\n", ts, method, path)
 	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// doTracedHubRequest sends a hub→node request inside a client span and
+// carries the trace to the node in a W3C traceparent header, so the node's
+// spans join the hub's trace.
+func doTracedHubRequest(client *http.Client, req *http.Request, nodeID string) (*http.Response, error) {
+	ctx, end := utils.StartClientSpan(req.Context(), "relay "+req.Method+" "+req.URL.Path, map[string]string{
+		"http.method": req.Method, "http.route": req.URL.Path, "scutum.node_id": nodeID,
+	})
+	req = req.WithContext(ctx)
+	utils.InjectTraceContext(ctx, req.Header)
+	resp, err := client.Do(req)
+	if err != nil {
+		end(0, err)
+		return nil, err
+	}
+	end(resp.StatusCode, nil)
+	return resp, nil
 }
