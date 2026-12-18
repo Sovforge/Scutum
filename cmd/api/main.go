@@ -497,7 +497,9 @@ func main() {
 	// Nodes
 	apiMux.Handle("GET /nodes", require("nodes", "read", nodeCtrl.HandleList))
 	apiMux.Handle("GET /nodes/{id}", require("nodes", "read", nodeCtrl.HandleGet))
-	apiMux.Handle("POST /nodes", require("nodes", "write", nodeCtrl.HandleCreate))
+	// Creating a node can register it as approved directly (when approval isn't
+	// required), so it needs the same permission as approving one.
+	apiMux.Handle("POST /nodes", require("nodes", "admin", nodeCtrl.HandleCreate))
 	apiMux.Handle("DELETE /nodes/{id}", require("nodes", "admin", nodeCtrl.HandleDelete))
 	apiMux.Handle("POST /nodes/{id}/approve", require("nodes", "admin", nodeCtrl.HandleApprove))
 	apiMux.Handle("POST /nodes/{id}/reject", require("nodes", "admin", nodeCtrl.HandleReject))
