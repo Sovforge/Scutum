@@ -395,7 +395,7 @@ graph TD
 - **Zero-Trust Enrollment**: Security is enforced through **explicit manual enrollment**. Nodes are never auto-discovered or auto-trusted.
 - **Enterprise Key Management (KMS)**: Secure master keys via HashiCorp Vault, AWS KMS, GCP, or Azure.
 - **Emergency Recovery**: Uses **Shamir's Secret Sharing (SSS)** for local KMS to split master keys into multiple recovery shares.
-- **Database Agnostic**: Supports encrypted **SQLite** for the edge, plus **PostgreSQL** and **MySQL** for HA clusters.
+- **Database Agnostic**: Supports **SQLite** for the edge (optionally [encrypted at rest](#encrypted-sqlite)), plus **PostgreSQL** and **MySQL** for HA clusters.
 - **Forensic Observability**: Native OpenTelemetry integration for live logs, metrics, and distributed traces: requests the hub relays to a node carry a W3C `traceparent` header, so hub and node spans join into one trace in any OTLP backend.
 - **Live Terminal**: Web-based `exec` access to both **Docker containers** and **Kubernetes pods**, routed directly through the mesh.
 
@@ -471,7 +471,8 @@ Environment variables:
 | `PORT` | `8080` | HTTP listen port |
 | `DATA_DIR` | `./data` (`/data` in the Docker image) | Directory for the SQLite database and persistent state. An install from v0.1.0 or earlier that has `../data` and no `./data` keeps using `../data`, with a warning in the log |
 | `SECRETS_DIR` | `./secrets` (`/secrets` in the Docker image) | Directory for TLS keys and KMS configuration. Falls back to an existing `../secrets` the same way as `DATA_DIR` |
-| `DATABASE_URL` | *(unset — uses SQLite)* | Postgres (`postgres://...`) or MySQL (`mysql://...`) DSN |
+| `DATABASE_URL` | *(unset — uses SQLite)* | Postgres (`postgres://...`) or MySQL (`mysql://...`) DSN, or a path to a SQLite file |
+| `DB_ENCRYPTION` | `false` | Set to `true` to encrypt the SQLite database file at rest (see [Encrypted SQLite](#encrypted-sqlite)) |
 | `LOG_LEVEL` | `info` | Log verbosity at startup: `debug`, `info`, `warn`, or `error`. It can also be changed at runtime under **Settings** |
 | `CERT_FILE` | `$SECRETS_DIR/server.crt` | Path to the TLS certificate |
 | `KEY_FILE` | `$SECRETS_DIR/server.key` | Path to the TLS private key |
@@ -484,6 +485,18 @@ Environment variables:
 | `AUDIT_RETENTION_DAYS` | `365` | Days to retain audit log entries (CRA recommends ≥ 1 year) |
 | `HEALER_INTERVAL` | `30s` | How often the mesh healer reconciles peer state (Go duration string) |
 | `PLUGINS_DIR` | `/app/plugins` | Directory where uploaded WASM plugins are stored |
+
+### Encrypted SQLite
+
+Secrets (WireGuard keys, HMAC keys, OIDC client secrets, …) are always sealed by the KMS before they are written to any database. With `DB_ENCRYPTION=true`, the SQLite file itself is encrypted as well, so users, nodes, audit logs and the rest of the state can't be read from a copied disk or volume:
+
+- Every page of the database and its journal is encrypted with [Adiantum](https://github.com/ncruces/go-sqlite3/tree/main/vfs/adiantum) (XChaCha12 + AES), using a random 256-bit key.
+- The key is stored only sealed by the KMS, in `$SECRETS_DIR/db.key`. When the setup wizard switches the KMS provider, the key is re-sealed with the new one.
+- An existing unencrypted database is converted on the first start with `DB_ENCRYPTION=true`. The original is kept next to it as `scutum.db.pre-encryption`; delete it once you've confirmed everything works.
+- Once `db.key` exists, encryption stays on even if `DB_ENCRYPTION` is unset, so the database never becomes unreadable by accident.
+- Backups (`/admin/backups`) copy the encrypted file as is. To restore one you need `db.key` **and** the KMS it was sealed with (for the default local KMS, `$SECRETS_DIR/master.key`). Back up `$SECRETS_DIR` separately from `$DATA_DIR`.
+
+`DB_ENCRYPTION` applies to SQLite only. For PostgreSQL and MySQL, use the database server's own encryption at rest.
 
 ---
 
