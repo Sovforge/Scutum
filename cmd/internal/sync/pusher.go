@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -9,11 +10,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"bytes"
 	"sync"
 	"time"
 
 	"scutum/cmd/internal/metrics"
+	"scutum/cmd/internal/utils"
 )
 
 // ---------------------------------------------------------------------------
@@ -280,6 +281,7 @@ func (s *HTTPEdgeSink) Send(ctx context.Context, p SyncPayload) error {
 	if s.token != "" {
 		req.Header.Set("Authorization", "Bearer "+s.token)
 	}
+	utils.InjectTraceContext(ctx, req.Header)
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return err
