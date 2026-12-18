@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -1058,26 +1057,32 @@ func main() {
 }
 
 func initLogger() *utils.Logger {
-	level := slog.LevelInfo
-	if os.Getenv("LOG_LEVEL") == "debug" {
-		level = slog.LevelDebug
-	}
+	level, levelErr := utils.ParseLogLevel(os.Getenv("LOG_LEVEL"))
 	auditEnabled := os.Getenv("AUDIT_ENABLED") == "true"
-	return utils.InitLogger(level, auditEnabled)
+	l := utils.InitLogger(level, auditEnabled)
+	if levelErr != nil {
+		l.Warn("invalid LOG_LEVEL, using info", "error", levelErr)
+	}
+	return l
 }
 
+// getDataDir and getSecretsDir default to directories next to where Scutum is
+// started. Releases up to v0.1.0 defaulted to ../data and ../secrets; an
+// install that still has those and no ./data or ./secrets keeps using them.
 func getDataDir() string {
-	if dir := os.Getenv("DATA_DIR"); dir != "" {
-		return dir
+	dir, legacy := utils.ResolveDir(os.Getenv("DATA_DIR"), "./data", "../data")
+	if legacy {
+		logger.Warn("using legacy data directory ../data; set DATA_DIR to keep this location, or move it to ./data", "dir", dir)
 	}
-	return "../data"
+	return dir
 }
 
 func getSecretsDir() string {
-	if dir := os.Getenv("SECRETS_DIR"); dir != "" {
-		return dir
+	dir, legacy := utils.ResolveDir(os.Getenv("SECRETS_DIR"), "./secrets", "../secrets")
+	if legacy {
+		logger.Warn("using legacy secrets directory ../secrets; set SECRETS_DIR to keep this location, or move it to ./secrets", "dir", dir)
 	}
-	return "../secrets"
+	return dir
 }
 
 func initKMS(ctx context.Context, secretsDir string) (kms.Provider, error) {
