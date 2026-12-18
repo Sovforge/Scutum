@@ -666,8 +666,8 @@ func TestPluginHandlerListAndLoadUnload(t *testing.T) {
 
 	// FIX: Initialize the registrar and inject it into the handler
 	mux := http.NewServeMux()
-	rr := pluginpkg.NewRouteRegistrar(mux, rt)
-	h := handlers.NewPluginHandler(rt, rr)
+	rr := pluginpkg.NewRouteRegistrar(mux, rt, nil)
+	h := handlers.NewPluginHandler(rt, rr, nil)
 
 	t.Run("HandleList", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/plugins", nil)

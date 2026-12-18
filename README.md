@@ -119,7 +119,7 @@ docker run -d \
   --health-timeout 5s \
   --health-start-period 10s \
   --health-retries 3 \
-  ghcr.io/Sovforge/scutum:latest
+  ghcr.io/sovforge/scutum:latest
 ```
 
 Open the UI in your browser (accept the self-signed cert warning):
@@ -149,7 +149,7 @@ docker run -d \
   -e PORT=8081 \
   -e CERT_FILE=/secrets/server.crt \
   -e KEY_FILE=/secrets/server.key \
-  ghcr.io/Sovforge/scutum:latest
+  ghcr.io/sovforge/scutum:latest
 ```
 
 The agent will start. Note its **node address** (`host:port`) from the logs — you'll need it when registering the node in the hub UI.
@@ -246,7 +246,7 @@ helm upgrade --install scutum ./helm/scutum \
 | **WireGuard** | Requires `NET_ADMIN` capability and the kernel WireGuard module (built-in since kernel 5.6). The chart adds these automatically. |
 | **HA (replicas > 1)** | Requires an external database (`database.url`). SQLite is single-writer only. |
 | **Docker features** | Disabled by default. Set `docker.enabled: true` only on nodes where Docker (not containerd) is the runtime — the socket is mounted as a `hostPath`. |
-| **NAT roaming** | Edge nodes (e.g. laptops) re-register their WireGuard endpoint with the hub every 2 minutes, so the tunnel recovers automatically after a network change without a restart. |
+| **NAT roaming** | Edge nodes (e.g. laptops) send a WireGuard keepalive to the hub every 25 seconds, so when a node's public IP or NAT mapping changes the hub picks up the new endpoint from the next packet, and the tunnel recovers without a restart. Each edge also registers its endpoint with the hub once at startup. |
 | **Hub-and-spoke routing** | For two edge nodes behind different NATs to reach each other, configure their WireGuard `AllowedIPs` to include the full mesh CIDR — traffic is relayed through the hub. |
 
 ### Running the tests
@@ -322,8 +322,12 @@ Once reconciled, both resources expose status:
 ```bash
 kubectl get scutumhub hub -n scutum -o wide
 kubectl get scutumnode edge-london -n scutum -o wide
-# PHASE column shows: Pending → Provisioning → Ready
 ```
+
+| Resource | Phases |
+|---|---|
+| `ScutumHub` | `Pending` (StatefulSet or WireGuard load balancer not ready yet) → `Running`, or `Error` |
+| `ScutumNode` | `Enrolling` (creating the node through the hub API) → `Configuring` (edge pod starting and connecting to the hub) → `Running`, or `Error` |
 
 ---
 
@@ -577,19 +581,27 @@ The report covers:
 | **Incidents** | All failed/denied audit events with actor, IP, and path |
 ## 🔔 Webhook Notifications
 
-Scutum can POST a signed JSON payload to any HTTP endpoint when key mesh events occur.
+Scutum can POST a signed JSON payload to any HTTP endpoint when key mesh events occur. Subscribe to `*` to receive every event.
 
 ### Supported events
 
-| Event | Trigger |
-|---|---|
-| `node.enrolled` | A new node is approved and added to the mesh |
-| `node.offline` | The healer marks a node as unreachable |
-| `node.online` | A previously offline node recovers |
-| `healer.service_restart` | The healer restarts a failing service |
-| `audit.critical` | A critical-severity audit event is logged |
-| `user.created` | A new user account is created |
-| `auth.sso_login` | A user authenticates via SSO |
+| Event | Trigger | Payload fields |
+|---|---|---|
+| `node.enrolled` | A node is added with approval off, or a pending node is approved | `node_id`, `node_name`, `node_type`, `address` |
+| `node.offline` | The healer sees a node's WireGuard handshake go stale (older than 3 minutes) | `node_id`, `public_key`, `endpoint` |
+| `node.online` | A node reported offline completes a fresh handshake again | `node_id`, `public_key`, `endpoint` |
+| `healer.service_restart` | The healer restarts a failing service | `service`, `success`, `error` |
+| `audit.critical` | A security-critical action is audited (see below) | `action`, `outcome`, `actor`, `actor_id`, `client_ip`, `path`, `details` |
+| `user.created` | A user account is created by registration, an admin, SCIM or a first SSO login | `user_id`, `username`, `source` (`register`, `admin`, `scim`, `sso`) |
+| `auth.sso_login` | A user signs in through SSO | `user_id`, `username`, `provider` |
+| `certificate.expiring` | A TLS certificate is within the expiry warning window (checked daily) | `role`, `subject`, `not_after`, `days_remaining` |
+| `alert.fired` | An alert rule starts firing | `rule_id`, `rule_name`, `severity`, `message` |
+| `alert.resolved` | A firing alert rule clears | `rule_id`, `rule_name`, `severity` |
+| `webhook.test` | You click **Test** on a webhook, or call `POST /api/webhooks/<id>/test` | `message` |
+
+Node state events come from the healer on the node that observes the peer, so a hub reports its remotes, and a remote reports its hub. The first state seen after start-up is not reported, only changes.
+
+These audit actions fire `audit.critical`: `MFA_DISABLED`, `PASSWORD_RESET`, `RECOVERY_CODES_REGENERATED`, `RECOVERY_SHARES_GENERATED`, `RECOVERY_STARTED` / `_COMPLETED` / `_FAILED`, `RECOVERY_REISSUE_STARTED` / `_COMPLETED` / `_FAILED`, `ROLE_CREATED` / `_UPDATED` / `_DELETED`, `USER_DELETED`, `API_KEY_CREATED`, `SECRET_DELETED` and `GITOPS_SYNC_UNAUTHORIZED`.
 
 ### Payload format
 
@@ -597,7 +609,7 @@ Scutum can POST a signed JSON payload to any HTTP endpoint when key mesh events 
 {
   "type": "node.enrolled",
   "timestamp": "2026-05-29T12:00:00Z",
-  "payload": { "node_id": "...", "name": "edge-london" }
+  "payload": { "node_id": "...", "node_name": "edge-london", "node_type": "remote", "address": "203.0.113.7:8081" }
 }
 ```
 
@@ -768,22 +780,22 @@ Scutum is designed to be a sustainable project. It is **free for personal use, a
 
 ## 🛡️ Supply Chain Security (CRA Compliance)
 
-In accordance with the **EU Cyber Resilience Act (CRA)**, Scutum provides full transparency into its software supply chain. Every release includes a cryptographically verifiable **Software Bill of Materials (SBOM)** to ensure components are auditable and secure.
+In accordance with the **EU Cyber Resilience Act (CRA)**, Scutum provides full transparency into its software supply chain. Every release image carries a **Software Bill of Materials (SBOM)** and a Sigstore-backed **build-provenance attestation** (`gh attestation verify oci://ghcr.io/sovforge/scutum:latest --repo Sovforge/Scutum`).
 
 ### SBOM Validation
 You can extract and audit the components within the Scutum image using Syft:
 
 ```bash
 # Generate a human-readable list of dependencies
-syft ghcr.io/Sovforge/scutum:latest
+syft ghcr.io/sovforge/scutum:latest
 
 # Export SBOM in CycloneDX format for compliance tools
-syft ghcr.io/Sovforge/scutum:latest -o cyclonedx-json > scutum-sbom.json
+syft ghcr.io/sovforge/scutum:latest -o cyclonedx-json > scutum-sbom.json
 ```
 
-Official images are also scanned for vulnerabilities. You can perform a local scan using `grype`:
+Official images are scanned for vulnerabilities with grype: on every release, where a critical vulnerability with an available fix blocks the release, and again every week against `latest`. Findings are published in the repository's **Security** tab. You can run the same scan locally:
 ```bash
-grype ghcr.io/Sovforge/scutum:latest
+grype ghcr.io/sovforge/scutum:latest
 ```
 
 ---

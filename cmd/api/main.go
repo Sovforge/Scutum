@@ -151,9 +151,38 @@ func main() {
 		}
 	}
 
+	// --- Webhooks ---
+	dispatcher := webhooks.NewDispatcher(db)
+	dispatcher.Start(ctx)
+	handlers.SetWebhookSender(dispatcher)
+	utils.SetAuditHook(func(e utils.AuditEntry) {
+		if webhooks.IsCriticalAuditAction(e.Action) {
+			dispatcher.Send(webhooks.Event{Type: webhooks.EventAuditCritical, Timestamp: e.Time, Payload: map[string]any{
+				"action": e.Action, "outcome": e.Outcome, "actor": e.Actor, "actor_id": e.ActorID,
+				"client_ip": e.ClientIP, "path": e.Path, "details": e.Extra,
+			}})
+		}
+	})
+
 	wgChecker := &sync.DefaultWGChecker{Runner: sync.ContextRunner{Fn: utils.DefaultCommandRunner.Output}}
 	healer := sync.NewHealer(sync.HealerConfig{
 		Interval: healerInterval,
+		OnPeerStateChange: func(p sync.WGPeer, online bool) {
+			event := webhooks.EventNodeOffline
+			if online {
+				event = webhooks.EventNodeOnline
+			}
+			dispatcher.Send(webhooks.Event{Type: event, Payload: map[string]any{
+				"node_id": p.NodeID, "public_key": p.PublicKey, "endpoint": p.Endpoint,
+			}})
+		},
+		OnServiceRestart: func(service string, err error) {
+			payload := map[string]any{"service": service, "success": err == nil}
+			if err != nil {
+				payload["error"] = err.Error()
+			}
+			dispatcher.Send(webhooks.Event{Type: webhooks.EventHealerRestart, Payload: payload})
+		},
 	}, wgChecker)
 	defer healer.Stop()
 	healer.Start(ctx)
@@ -381,14 +410,6 @@ func main() {
 	// --- Router ---
 	apiMux := http.NewServeMux()
 
-	registrar := plugin.NewRouteRegistrar(apiMux, pluginRuntime)
-	ctx = context.WithValue(ctx, plugin.RegistrarKey{}, registrar)
-
-	// FIX: Pass registrar here
-	if err := loadPlugins(ctx, pluginRuntime, db, registrar); err != nil {
-		logger.Fatal("load plugins failed", "error", err)
-	}
-
 	// Pass logger to handlers that need it
 	handlers.SetLogger(logger)
 
@@ -398,6 +419,21 @@ func main() {
 		// Ensure that the authentication middleware runs before the permission check.
 		// This populates the user context needed by auth.Require.
 		return authMW(auth.Require(db, resource, action)(http.HandlerFunc(h)))
+	}
+
+	// --- Plugins ---
+	// Plugin routes (/api/plugin/{name}/...) need an authenticated caller:
+	// plugins:read for safe methods, plugins:write for everything else.
+	registrar := plugin.NewRouteRegistrar(apiMux, pluginRuntime, func(method string, h http.Handler) http.Handler {
+		action := "write"
+		if method == http.MethodGet || method == http.MethodHead {
+			action = "read"
+		}
+		return require("plugins", action, h.ServeHTTP)
+	})
+	ctx = context.WithValue(ctx, plugin.RegistrarKey{}, registrar)
+	if err := loadPlugins(ctx, pluginRuntime, db, registrar); err != nil {
+		logger.Fatal("load plugins failed", "error", err)
 	}
 
 	// requireDocker wraps require() and additionally checks that the Docker
@@ -433,7 +469,7 @@ func main() {
 	wgCtrl.SecretsDir = secretsDir
 	wgCtrl.SetPeerStore(db)
 	wgCtrl.SetEndpointStore(db)
-	pluginCtrl := handlers.NewPluginHandler(pluginRuntime, registrar)
+	pluginCtrl := handlers.NewPluginHandler(pluginRuntime, registrar, db)
 	authCtrl := handlers.NewAuthHandler(db, jwtSecret)
 	nodeCtrl := handlers.NewNodeHandler(db)
 	filesCtrl := handlers.NewFilesHandler(db, dataDir)
@@ -450,8 +486,6 @@ func main() {
 	webhookCtrl := handlers.NewWebhookHandler(db)
 	scimCtrl := handlers.NewSCIMHandler(db)
 	auditFwdCtrl := handlers.NewAuditForwarderHandler(db)
-	dispatcher := webhooks.NewDispatcher(db)
-	dispatcher.Start(ctx)
 	go handlers.RunForwarder(ctx, db)
 	utils.SetObsSink(db)
 	setupCtrl := handlers.NewSetupHandler(db, filepath.Join(secretsDir, "kms.toml"), func(newProvider kms.Provider) {
@@ -514,7 +548,9 @@ func main() {
 	// Nodes
 	apiMux.Handle("GET /nodes", require("nodes", "read", nodeCtrl.HandleList))
 	apiMux.Handle("GET /nodes/{id}", require("nodes", "read", nodeCtrl.HandleGet))
-	apiMux.Handle("POST /nodes", require("nodes", "write", nodeCtrl.HandleCreate))
+	// Creating a node can register it as approved directly (when approval isn't
+	// required), so it needs the same permission as approving one.
+	apiMux.Handle("POST /nodes", require("nodes", "admin", nodeCtrl.HandleCreate))
 	apiMux.Handle("DELETE /nodes/{id}", require("nodes", "admin", nodeCtrl.HandleDelete))
 	apiMux.Handle("POST /nodes/{id}/approve", require("nodes", "admin", nodeCtrl.HandleApprove))
 	apiMux.Handle("POST /nodes/{id}/reject", require("nodes", "admin", nodeCtrl.HandleReject))
@@ -842,7 +878,7 @@ func main() {
 					}
 					logger.Warn("certificate expiring soon", "role", c.Role, "subject", c.Subject, "days_remaining", c.DaysRemaining)
 					dispatcher.Send(webhooks.Event{
-						Type:      "certificate.expiring",
+						Type:      webhooks.EventCertExpiring,
 						Timestamp: time.Now(),
 						Payload: map[string]any{
 							"role":           c.Role,
@@ -1244,6 +1280,7 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 				nodeID := node.ID        // capture for closure
 				pubKey := node.PublicKey // capture for closure
 				healer.AddPeer(sync.WGPeer{
+					NodeID:     nodeID,
 					IfaceName:  "wg0",
 					PublicKey:  pubKey,
 					Endpoint:   p.Endpoint,
