@@ -114,6 +114,13 @@ func main() {
 	if err := db.Seed(ctx); err != nil {
 		logger.Fatal("seed failed", "error", err)
 	}
+	if wasCombined, err := db.MigrateCombinedInstall(ctx); err != nil {
+		logger.Fatal("migrating combined install failed", "error", err)
+	} else if wasCombined {
+		logger.Warn("the combined install type no longer exists; this install now runs as a hub. " +
+			"An upstream hub peer it had stays in WireGuard, but Scutum no longer manages that link — " +
+			"to connect to another hub, enroll this hub's nodes there instead")
+	}
 
 	// --- JWT secret ---
 	jwtSecret, err := loadOrGenerateJWTSecret(ctx, db, secretsDir)
@@ -1169,7 +1176,7 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 
 	for _, node := range nodes {
 		// Only register nodes with the pusher if we are the hub and they are edge nodes.
-		if installType == store.InstallHub && (node.Type == "remote" || node.Type == "combined") {
+		if installType == store.InstallHub && node.Type == "remote" {
 			apiBase := roaming.NodeAPIBase(node.Address)
 			if apiBase != "" {
 				token, _ := db.GetSecret(ctx, "edge_token_"+node.ID)
@@ -1182,7 +1189,7 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 		// Hub monitors edge nodes. Edge nodes monitor the hub node.
 		shouldHeal := false
 		if installType == store.InstallHub {
-			shouldHeal = (node.Type == "remote" || node.Type == "combined")
+			shouldHeal = node.Type == "remote"
 		} else {
 			shouldHeal = (node.Type == "hub")
 		}
@@ -1222,7 +1229,7 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 	return nil
 }
 
-// registerOwnEndpoint runs once at startup on edge (remote/combined) nodes. It
+// registerOwnEndpoint runs once at startup on edge (remote) nodes. It
 // pushes the node's current WireGuard listen port to the hub so the hub's
 // wg_peers table reflects the correct endpoint after a restart or IP change.
 //
@@ -1233,7 +1240,7 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 // layer re-registration is needed.
 func registerOwnEndpoint(ctx context.Context, db *store.Store, logger *utils.Logger, tlsConfig *tls.Config) {
 	installType, err := db.GetInstallType(ctx)
-	if err != nil || (installType != store.InstallRemote && installType != store.InstallCombined) {
+	if err != nil || installType != store.InstallRemote {
 		return
 	}
 

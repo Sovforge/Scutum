@@ -40,7 +40,7 @@ const ROLE_OPTIONS = [
 ] as const
 
 function roleVariant(role: string) {
-  return role === 'hub' ? 'success' : role === 'combined' ? 'warning' : 'neutral'
+  return role === 'hub' ? 'success' : 'neutral'
 }
 
 function truncateKey(key: string) {
@@ -145,7 +145,7 @@ function Nodes() {
   // The hub's own identity comes straight from the node it registered for
   // itself at setup time — more reliable than caching it client-side, since
   // it works from any browser/admin session, not just the one that ran setup.
-  const hubNode = nodes.find((n) => n.type === 'hub' || n.type === 'combined')
+  const hubNode = nodes.find((n) => n.type === 'hub')
   const localPubkey = hubNode?.public_key ?? '(no hub node found)'
   const localEndpoint = hubNode?.address ?? '—'
 

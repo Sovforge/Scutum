@@ -115,7 +115,7 @@ export interface KmsConfig {
 }
 
 export interface SetupRequest {
-  install_type: 'hub' | 'remote' | 'combined'
+  install_type: 'hub' | 'remote'
   kms: KmsConfig
   wireguard: {
     listen_port?: number

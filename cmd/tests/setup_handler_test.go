@@ -176,7 +176,7 @@ func TestHandleSetupValidation(t *testing.T) {
 				},
 			},
 			expectedStatus: http.StatusBadRequest,
-			expectedError:  "hub, remote, or combined",
+			expectedError:  "hub or remote",
 		},
 		{
 			name: "missing admin username",
@@ -239,7 +239,7 @@ func TestHandleSetupValidation(t *testing.T) {
 }
 
 func TestHandleSetupInstallTypes(t *testing.T) {
-	validInstallTypes := []string{"hub", "remote", "combined"}
+	validInstallTypes := []string{"hub", "remote"}
 
 	for _, installType := range validInstallTypes {
 		t.Run(installType, func(t *testing.T) {
