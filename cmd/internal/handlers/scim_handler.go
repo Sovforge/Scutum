@@ -163,6 +163,7 @@ func (h *SCIMHandler) HandleCreateUser(w http.ResponseWriter, r *http.Request) {
 		h.scimError(w, http.StatusConflict, "user already exists or invalid data")
 		return
 	}
+	emitUserCreated(id, username, "scim")
 	u, _ := h.store.SCIMGetUser(r.Context(), id)
 	w.Header().Set("Content-Type", "application/scim+json")
 	w.WriteHeader(http.StatusCreated)
