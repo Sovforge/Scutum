@@ -454,7 +454,7 @@ func main() {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				json.NewEncoder(w).Encode(map[string]string{
-					"error": "Docker is not available on this node (socket not mounted)",
+					"error": "No container engine (Docker or Podman) is available on this node: mount its socket or set DOCKER_HOST",
 				})
 				return
 			}
@@ -464,6 +464,7 @@ func main() {
 
 	// --- Handlers ---
 	dockerCtrl := handlers.NewDockerHandler(db, db)
+	go utils.ReportContainerEngine(ctx, logger)
 	dockerCtrl.SetGroupStore(db)
 	kubernetesCtrl := handlers.NewKubernetesHandler(db, db)
 	secretsVaultCtrl := handlers.NewSecretsVaultHandler(db)
@@ -625,6 +626,7 @@ func main() {
 	apiMux.Handle("DELETE /roles/{id}", require("admin", "admin", roleCtrl.HandleDelete))
 
 	// Docker
+	apiMux.Handle("GET /docker/engine", requireDocker("docker", "read", dockerCtrl.HandleEngine))
 	apiMux.Handle("GET /docker/containers", requireDocker("docker", "read", dockerCtrl.HandleListContainers))
 	apiMux.Handle("POST /docker/deploy", requireDocker("docker", "write", dockerCtrl.PostDeploy))
 	apiMux.Handle("POST /docker/deploy-compose", requireDocker("docker", "write", dockerCtrl.HandleDeployCompose))

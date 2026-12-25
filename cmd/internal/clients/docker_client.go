@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync"
 )
 
 // DialFunc opens a raw connection to the Docker daemon.
@@ -19,6 +20,12 @@ type DockerClient struct {
 	httpClient *http.Client
 	baseurl    string
 	dial       DialFunc
+
+	// negotiate: baseurl has no API version; it is negotiated with the
+	// engine on first use (see NewNegotiatingDockerClient).
+	negotiate bool
+	engineMu  sync.Mutex
+	engine    *EngineInfo
 }
 
 // APIError preserves the Docker Engine API's actual HTTP status code, so
@@ -52,7 +59,11 @@ func (c *DockerClient) Do(method, path string, body interface{}, out interface{}
 		bodyReader = bytes.NewReader(data)
 	}
 
-	req, err := http.NewRequest(method, c.baseurl+path, bodyReader)
+	u, err := c.url(context.Background(), path)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(method, u, bodyReader)
 	if err != nil {
 		return err
 	}
@@ -87,7 +98,11 @@ func (c *DockerClient) DoStream(method, path string, body interface{}) (io.ReadC
 		bodyReader = bytes.NewReader(data)
 	}
 
-	req, err := http.NewRequest(method, c.baseurl+path, bodyReader)
+	u, err := c.url(context.Background(), path)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(method, u, bodyReader)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +133,11 @@ func (c *DockerClient) DoStreamWithHeaders(method, path string, body interface{}
 		bodyReader = bytes.NewReader(data)
 	}
 
-	req, err := http.NewRequest(method, c.baseurl+path, bodyReader)
+	u, err := c.url(context.Background(), path)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(method, u, bodyReader)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +174,11 @@ func (c *DockerClient) Hijack(ctx context.Context, path string, body interface{}
 		}
 	}
 
+	u, err := c.url(ctx, path)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	// Dial via the stored dial function (Unix socket or TCP).
 	// Fall back to plain TCP when no dial function is configured (e.g. in tests).
 	var (
@@ -164,15 +188,14 @@ func (c *DockerClient) Hijack(ctx context.Context, path string, body interface{}
 	if c.dial != nil {
 		conn, dialErr = c.dial(ctx)
 	} else {
-		req2, _ := http.NewRequestWithContext(ctx, "POST", c.baseurl+path, nil)
-		conn, dialErr = (&net.Dialer{}).DialContext(ctx, "tcp", req2.URL.Host)
+		conn, dialErr = (&net.Dialer{}).DialContext(ctx, "tcp", dialHost(u))
 	}
 	if dialErr != nil {
 		return nil, nil, fmt.Errorf("dial failed: %w", dialErr)
 	}
 
 	// Build and write the raw HTTP request.
-	req, err := http.NewRequestWithContext(ctx, "POST", c.baseurl+path, bytes.NewReader(bodyData))
+	req, err := http.NewRequestWithContext(ctx, "POST", u, bytes.NewReader(bodyData))
 	if err != nil {
 		conn.Close()
 		return nil, nil, err

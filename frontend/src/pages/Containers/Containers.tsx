@@ -17,6 +17,8 @@ import {
   ApiError,
   deployCompose,
   listContainers,
+  getDockerEngine,
+  type DockerEngine,
   listGroupImages,
   listImages,
   listNodeGroups,
@@ -75,6 +77,7 @@ function Containers() {
   const { selectNode } = useNodeSelection()
 
   const [groups, setGroups] = useState<Group[]>([])
+  const [engines, setEngines] = useState<Record<string, DockerEngine>>({})
   const [loading, setLoading] = useState(true)
   const [apiError, setApiError] = useState('')
   const [search, setSearch] = useState('')
@@ -90,11 +93,20 @@ function Containers() {
         { id: 'local', name: 'Local', role: 'hub' },
         ...nodes.filter((n) => n.type !== 'hub').map((n) => ({ id: n.id, name: n.name, role: n.type, nodeId: n.id })),
       ]
-      const results = await Promise.allSettled(targets.map((t) => listContainers(t.nodeId)))
+      const [results, engineResults] = await Promise.all([
+        Promise.allSettled(targets.map((t) => listContainers(t.nodeId))),
+        Promise.allSettled(targets.map((t) => getDockerEngine(t.nodeId))),
+      ])
       setGroups(targets.map((t, i) => {
         const res = results[i]
         return { node: t, containers: res.status === 'fulfilled' ? res.value : [] }
       }))
+      const found: Record<string, DockerEngine> = {}
+      targets.forEach((t, i) => {
+        const res = engineResults[i]
+        if (res.status === 'fulfilled') found[t.id] = res.value
+      })
+      setEngines(found)
     } catch (e) {
       setApiError(e instanceof ApiError ? e.message : 'Failed to load containers')
     } finally {
@@ -548,6 +560,11 @@ function Containers() {
                 title={group.node.name}
                 action={
                   <div className={styles.sectionActions}>
+                    {engines[group.node.id] && (
+                      <Badge variant="neutral">
+                        {engines[group.node.id].name} {engines[group.node.id].version} · API {engines[group.node.id].negotiated_api_version}
+                      </Badge>
+                    )}
                     <Badge variant="neutral">
                       {groupRunning}/{group.containers.length} running
                     </Badge>

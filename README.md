@@ -272,7 +272,7 @@ helm upgrade --install scutum ./helm/scutum \
 |---|---|
 | **WireGuard** | Requires `NET_ADMIN` capability and the kernel WireGuard module (built-in since kernel 5.6). The chart adds these automatically. |
 | **HA (replicas > 1)** | Requires an external database (`database.url`). SQLite is single-writer only. |
-| **Docker features** | Disabled by default. Set `docker.enabled: true` only on nodes where Docker (not containerd) is the runtime — the socket is mounted as a `hostPath`. |
+| **Docker features** | Disabled by default. Set `docker.enabled: true` only on nodes where Docker or Podman (not containerd) is the runtime — the socket is mounted as a `hostPath`. For Podman, set `docker.socketPath: /run/podman/podman.sock`. |
 | **NAT roaming** | Edge nodes (e.g. laptops) send a WireGuard keepalive to the hub every 25 seconds, so when a node's public IP or NAT mapping changes the hub picks up the new endpoint from the next packet, and the tunnel recovers without a restart. Each edge also registers its endpoint with the hub once at startup. |
 | **Hub relay fallback** | Edge nodes connect to each other directly (see [Architecture](#architecture)). For the hub relay to work when a direct path can't be opened, set each edge's hub `AllowedIPs` to the full mesh CIDR. |
 
@@ -473,7 +473,7 @@ Scutum supports deploying declarative stacks using a **GitOps workflow**. Simply
 | :--- | :--- | :--- |
 | **WireGuard mesh** | `wireguard` kernel module or `wireguard-go` installed + root / `CAP_NET_ADMIN` | Without elevated privileges the interface cannot be created |
 | **iptables / routing** | Root or `CAP_NET_ADMIN` | Required for mesh traffic to route correctly |
-| **Docker management** | `/var/run/docker.sock` accessible to the process | Run as root or add your user to the `docker` group |
+| **Docker / Podman management** | A Docker or Podman API socket accessible to the process | Add your user to the `docker` group, or use rootless Podman's socket (see [Docker and Podman](#docker-and-podman)) |
 | **Kubernetes management** | Valid `~/.kube/config` | Must point to a reachable cluster |
 | **WireGuard auto-install** | Root + internet access | Falls back gracefully if it cannot install |
 
@@ -511,6 +511,7 @@ Environment variables:
 | `SECRETS_DIR` | `./secrets` (`/secrets` in the Docker image) | Directory for TLS keys and KMS configuration. Falls back to an existing `../secrets` the same way as `DATA_DIR` |
 | `DATABASE_URL` | *(unset — uses SQLite)* | Postgres (`postgres://...`) or MySQL (`mysql://...`) DSN, or a path to a SQLite file |
 | `DB_ENCRYPTION` | `false` | Set to `true` to encrypt the SQLite database file at rest (see [Encrypted SQLite](#encrypted-sqlite)) |
+| `DOCKER_HOST` | *(auto-detected)* | Container engine API: `unix:///path/to.sock` or `tcp://host:port` (no TLS). See [Docker and Podman](#docker-and-podman) |
 | `LOG_LEVEL` | `info` | Log verbosity at startup: `debug`, `info`, `warn`, or `error`. It can also be changed at runtime under **Settings** |
 | `CERT_FILE` | `$SECRETS_DIR/server.crt` | Path to the TLS certificate |
 | `KEY_FILE` | `$SECRETS_DIR/server.key` | Path to the TLS private key |
@@ -535,6 +536,34 @@ Secrets (WireGuard keys, HMAC keys, OIDC client secrets, …) are always sealed 
 - Backups (`/admin/backups`) copy the encrypted file as is. To restore one you need `db.key` **and** the KMS it was sealed with (for the default local KMS, `$SECRETS_DIR/master.key`). Back up `$SECRETS_DIR` separately from `$DATA_DIR`.
 
 `DB_ENCRYPTION` applies to SQLite only. For PostgreSQL and MySQL, use the database server's own encryption at rest.
+
+### Docker and Podman
+
+Container management works with **Docker 20.10+** and **Podman 4+** (through Podman's Docker-compatible API). Scutum asks the engine which API versions it supports and uses the newest one both understand, from 1.45 down to 1.41. `GET /api/docker/engine` shows which engine a node uses and the negotiated version, and the engine is logged at startup.
+
+Scutum uses the engine in `DOCKER_HOST` (`unix://` or `tcp://`). Without it, it uses the first of these sockets that exists:
+
+1. `/var/run/docker.sock` (Docker)
+2. `/run/podman/podman.sock` (rootful Podman)
+3. `$XDG_RUNTIME_DIR/podman/podman.sock` (rootless Podman)
+4. `$XDG_RUNTIME_DIR/docker.sock` (rootless Docker)
+
+To use Podman, enable its API socket, then mount it where Scutum looks for the Docker socket, or point `DOCKER_HOST` at it:
+
+```bash
+# Rootful Podman
+sudo systemctl enable --now podman.socket
+docker run ... -v /run/podman/podman.sock:/var/run/docker.sock:ro ...   # or: podman run ...
+
+# Rootless Podman, with Scutum running directly on the host
+systemctl --user enable --now podman.socket
+```
+
+With Helm, set `docker.socketPath` to the Podman socket on the node (e.g. `/run/podman/podman.sock`).
+
+**Compose deployments** (including GitOps Compose sources) run `docker compose`, `docker-compose` or `podman compose`, whichever is installed, against the same engine. The Scutum image includes `docker compose`; when running Scutum directly on a host, install one of them.
+
+**Rootless Podman on Ubuntu:** Ubuntu's AppArmor profile for `pasta` (Podman's rootless network helper) blocks the signal Podman sends when it tears down a container's network, so stopping the last running container fails with `rootless netns: kill network process: permission denied` (Scutum works around it for restarts). Allow the signal by adding `signal (receive) peer=podman,` inside the `profile pasta` block of `/etc/apparmor.d/usr.bin.pasta`, then reload it with `sudo apparmor_parser -r /etc/apparmor.d/usr.bin.pasta`.
 
 ---
 
@@ -791,6 +820,7 @@ All endpoints are served under `/api/`. Requests to authenticated routes require
 | `POST` | `/network/peer` | ✓ | Add a WireGuard peer to the mesh |
 | `GET` | `/network/status` | ✓ | WireGuard interface and peer status |
 | `GET` | `/network/mesh-summary` | ✓ | Topology summary for the UI graph |
+| `GET` | `/docker/engine` | ✓ | Container engine (Docker or Podman), its version and the negotiated API version |
 | `GET` | `/docker/containers` | ✓ | List containers on the target node |
 | `POST` | `/docker/deploy` | ✓ | Deploy a container image |
 | `POST` | `/docker/deploy-compose` | ✓ | Deploy a Compose stack |

@@ -32,7 +32,9 @@ RUN CGO_ENABLED=0 go install golang.zx2c4.com/wireguard@latest && \
     mv "$(go env GOPATH)/bin/wireguard" "$(go env GOPATH)/bin/wireguard-go"
 
 FROM alpine:3.21
-RUN apk add --no-cache curl wireguard-tools iproute2
+# docker-cli-compose (with docker-cli) runs Compose deployments against the
+# mounted Docker or Podman socket.
+RUN apk add --no-cache curl wireguard-tools iproute2 docker-cli-compose
 WORKDIR /app
 # Keep data and secrets on the /data and /secrets volumes even when the
 # container is started without these set.
