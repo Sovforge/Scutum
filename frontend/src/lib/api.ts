@@ -407,6 +407,21 @@ export function listContainers(nodeId?: string): Promise<DockerContainer[]> {
   return get('/docker/containers', nodeId ? nodeHeaders(nodeId) : undefined)
 }
 
+// The container engine (Docker or Podman) behind a node's container API.
+export interface DockerEngine {
+  name: 'Docker' | 'Podman'
+  version: string
+  api_version: string
+  min_api_version: string
+  negotiated_api_version: string
+  os: string
+  arch: string
+}
+
+export function getDockerEngine(nodeId?: string): Promise<DockerEngine> {
+  return get('/docker/engine', nodeId ? nodeHeaders(nodeId) : undefined)
+}
+
 // ── Volumes (Containers page) ─────────────────────────────────────────────
 export interface DockerVolume {
   Name: string
