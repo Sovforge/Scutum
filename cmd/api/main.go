@@ -129,6 +129,11 @@ func main() {
 	if err := db.Seed(ctx); err != nil {
 		logger.Fatal("seed failed", "error", err)
 	}
+	if n, err := db.TrimNodePublicKeys(ctx); err != nil {
+		logger.Fatal("normalising stored WireGuard keys failed", "error", err)
+	} else if n > 0 {
+		logger.Info("removed stray whitespace from stored WireGuard public keys", "nodes", n)
+	}
 	if wasCombined, err := db.MigrateCombinedInstall(ctx); err != nil {
 		logger.Fatal("migrating combined install failed", "error", err)
 	} else if wasCombined {

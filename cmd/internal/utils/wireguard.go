@@ -128,7 +128,9 @@ func SetupInterface(cfg InterfaceConfig) (*SetupResult, error) {
 	publicKey, _ := runner.Output("wg", "show", name, "public-key")
 
 	return &SetupResult{
-		PublicKey:  string(publicKey),
+		// `wg show` ends its output with a newline; keys are stored and
+		// passed to `wg set` as-is, so it must not be part of the key.
+		PublicKey:  strings.TrimSpace(string(publicKey)),
 		Address:    cfg.Address,
 		ListenPort: cfg.Port,
 	}, nil
@@ -157,6 +159,7 @@ func UpdatePeerEndpoint(ifaceName, publicKey, endpoint string) error {
 // in, such as a Remote behind NAT; WireGuard learns it from the first handshake.
 func AddPeer(ifaceName string, publicKey string, endpoint string, allowedIPs string, keepalive int) error {
 	runner := DefaultCommandRunner
+	publicKey = strings.TrimSpace(publicKey)
 	args := []string{"set", ifaceName, "peer", publicKey}
 	if endpoint != "" {
 		args = append(args, "endpoint", endpoint)

@@ -211,6 +211,13 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 		joinTok = &t
 	}
 
+	// Values pasted into the wizard can carry stray whitespace or newlines,
+	// which `wg` rejects in keys.
+	for _, f := range []*string{&req.WireGuard.Address, &req.WireGuard.HubEndpoint, &req.WireGuard.HubPublicKey,
+		&req.WireGuard.HubAllowedIPs, &req.WireGuard.HubAPIAddress, &req.WireGuard.HubHMACKey} {
+		*f = strings.TrimSpace(*f)
+	}
+
 	if err := validateWireGuardConfig(req); err != nil {
 		http.Error(w, fmt.Sprintf("wireguard: %v", err), http.StatusBadRequest)
 		return
@@ -524,7 +531,7 @@ func (h *SetupHandler) setupWireGuard(ctx context.Context, req setupRequest) (*w
 func applyJoinToken(wg *wireguardConfig, t jointoken.Token) {
 	fill := func(dst *string, v string) {
 		if *dst == "" {
-			*dst = v
+			*dst = strings.TrimSpace(v)
 		}
 	}
 	fill(&wg.Address, t.Address)
