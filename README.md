@@ -479,7 +479,7 @@ Scutum supports deploying declarative stacks using a **GitOps workflow**. Simply
 
 #### Prerequisites
 
-- Go 1.25+ and Node 20+ (to build from source)
+- Go 1.26+ and Node 20+ (to build from source)
 - `iproute2` and `wireguard-tools` installed on the host
 - Root or `CAP_NET_ADMIN` capability if you want the mesh to function
 
