@@ -561,7 +561,7 @@ systemctl --user enable --now podman.socket
 
 With Helm, set `docker.socketPath` to the Podman socket on the node (e.g. `/run/podman/podman.sock`).
 
-**Compose deployments** (including GitOps Compose sources) run `docker compose`, `docker-compose` or `podman compose`, whichever is installed, against the same engine. The Scutum image doesn't include a Compose CLI, so they need Scutum running on a host that has one.
+**Compose deployments** (including GitOps Compose sources) run `docker compose`, `docker-compose` or `podman compose`, whichever is installed, against the same engine. The Scutum image includes `docker compose`; when running Scutum directly on a host, install one of them.
 
 **Rootless Podman on Ubuntu:** Ubuntu's AppArmor profile for `pasta` (Podman's rootless network helper) blocks the signal Podman sends when it tears down a container's network, so stopping the last running container fails with `rootless netns: kill network process: permission denied` (Scutum works around it for restarts). Allow the signal by adding `signal (receive) peer=podman,` inside the `profile pasta` block of `/etc/apparmor.d/usr.bin.pasta`, then reload it with `sudo apparmor_parser -r /etc/apparmor.d/usr.bin.pasta`.
 
