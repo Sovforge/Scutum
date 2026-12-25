@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 )
 
 type InstallType string
@@ -116,4 +117,38 @@ func NewDriver(name string) (Driver, error) {
 	default:
 		return nil, fmt.Errorf("unknown database driver: %q", name)
 	}
+}
+
+// TrimNodePublicKeys removes surrounding whitespace from stored WireGuard
+// public keys. Setups before this fix stored a node's own key straight from
+// `wg show`, including its trailing newline, which `wg set` rejects and which
+// never matches the keys `wg` reports. It returns how many keys it fixed.
+func (s *Store) TrimNodePublicKeys(ctx context.Context) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, public_key FROM nodes`)
+	if err != nil {
+		return 0, err
+	}
+	type fix struct{ id, key string }
+	var fixes []fix
+	for rows.Next() {
+		var id, key string
+		if err := rows.Scan(&id, &key); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if t := strings.TrimSpace(key); t != key {
+			fixes = append(fixes, fix{id, t})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	q := fmt.Sprintf(`UPDATE nodes SET public_key = %s WHERE id = %s`, s.ph(1), s.ph(2))
+	for _, f := range fixes {
+		if _, err := s.db.ExecContext(ctx, q, f.key, f.id); err != nil {
+			return 0, err
+		}
+	}
+	return len(fixes), nil
 }

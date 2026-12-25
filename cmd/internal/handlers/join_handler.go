@@ -164,7 +164,7 @@ func (h *JoinHandler) HandleCreateToken(w http.ResponseWriter, r *http.Request) 
 		HubAPI:        "https://" + hubURL.Host,
 		HubCertSHA256: h.certFingerprint(),
 		HubEndpoint:   net.JoinHostPort(hubURL.Hostname(), strconv.Itoa(wgCfg.Port)),
-		HubPublicKey:  hub.PublicKey,
+		HubPublicKey:  strings.TrimSpace(hub.PublicKey), // hubs set up before this fix stored it with a newline
 		HubAllowedIPs: subnet,
 		HubAPIAddress: hub.Address,
 		HubHMACKey:    base64.StdEncoding.EncodeToString(hmacKey),
@@ -206,6 +206,9 @@ func (h *JoinHandler) HandleJoin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
+	// Remotes set up before this fix send their key with a trailing newline,
+	// which base64 decoding ignores but `wg` rejects.
+	req.PublicKey = strings.TrimSpace(req.PublicKey)
 	if req.TokenID == "" || req.Secret == "" || req.PublicKey == "" {
 		http.Error(w, "token_id, secret and public_key are required", http.StatusBadRequest)
 		return
