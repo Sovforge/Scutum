@@ -63,11 +63,12 @@ wireguard:
   enabled: true
   port: 51820
 
-## Docker socket mount for container management features.
-## Disabled by default — mounting the Docker socket grants significant privileges.
-## Only works on nodes where Docker (not containerd) is the runtime.
+## Container engine socket mount for container management features.
+## Disabled by default — mounting the socket grants significant privileges.
+## Works on nodes where Docker or Podman (not containerd) is the runtime.
 docker:
   enabled: false
+  # Host path of the engine socket; for Podman use /run/podman/podman.sock.
   socketPath: /var/run/docker.sock
 
 ## Service account for Kubernetes in-cluster API access (used by the K8s

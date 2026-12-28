@@ -13,8 +13,10 @@ type ScutumNodeSpec struct {
 	// NodeName is the display name registered with the hub mesh.
 	NodeName string `json:"nodeName"`
 
-	// NodeType is the install type for this node: "remote" or "combined".
+	// NodeType is the install type for this node. Only "remote" is supported;
+	// the field is kept for compatibility with existing resources.
 	// +kubebuilder:default="remote"
+	// +kubebuilder:validation:Enum=remote
 	NodeType string `json:"nodeType,omitempty"`
 
 	// Image is the container image to use for the edge node.

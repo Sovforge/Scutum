@@ -4,16 +4,29 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"sync"
-
-	"github.com/tetratelabs/wazero"
-	"github.com/tetratelabs/wazero/api"
-	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
+	"regexp"
 )
+
+var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+// ValidName reports whether name can be used as a plugin name: it becomes
+// part of the plugin's URL (/api/plugin/{name}/...) and module names.
+func ValidName(name string) bool { return validName.MatchString(name) }
+
+// Loaded reports whether a plugin called name is loaded.
+func (r *Runtime) Loaded(name string) bool {
+	_, ok := r.get(name)
+	return ok
+}
 
 // Load reads a .wasm file, compiles it, and initializes an instance pool.
 func (r *Runtime) Load(ctx context.Context, name, path string, rr *RouteRegistrar) error {
-	if _, exists := r.plugins[name]; exists {
+	if !ValidName(name) {
+		return fmt.Errorf("invalid plugin name %q: use letters, digits, '-' and '_' (max 64)", name)
+	}
+	r.loadMu.Lock()
+	defer r.loadMu.Unlock()
+	if _, exists := r.get(name); exists {
 		return fmt.Errorf("plugin %q already loaded", name)
 	}
 
@@ -21,9 +34,6 @@ func (r *Runtime) Load(ctx context.Context, name, path string, rr *RouteRegistra
 	if err != nil {
 		return fmt.Errorf("read wasm: %w", err)
 	}
-
-	// WASI must be instantiated once in the runtime to support plugins using standard I/O
-	wasi_snapshot_preview1.MustInstantiate(ctx, r.rt)
 
 	compiled, err := r.rt.CompileModule(ctx, wasmBytes)
 	if err != nil {
@@ -41,58 +51,57 @@ func (r *Runtime) Load(ctx context.Context, name, path string, rr *RouteRegistra
 		cancel:   cancel,
 	}
 
-	// Define how the pool creates new instances when needed
-	p.instancePool = sync.Pool{
-		New: func() any {
-			// Each instance gets the same name/config but unique memory
-			mod, err := r.rt.InstantiateModule(pluginCtx, compiled,
-				wazero.NewModuleConfig().WithName(name),
-			)
-			if err != nil {
-				return nil
-			}
-			return mod
-		},
-	}
+	p.instancePool = newInstancePool(pluginCtx, r.rt, compiled, name)
 
 	// Warm up: Initialize one instance to call on_load and verify it works
-	mod, ok := p.instancePool.Get().(api.Module)
-	if !ok {
+	mod, err := p.instancePool.get()
+	if err != nil {
 		cancel()
-		return fmt.Errorf("failed to initialize first instance for %s", name)
+		compiled.Close(ctx) //nolint:errcheck
+		return fmt.Errorf("instantiate %s: %w", name, err)
 	}
-	defer p.instancePool.Put(mod)
+	defer p.instancePool.put(mod)
 
 	if fn := mod.ExportedFunction("on_load"); fn != nil {
 		if _, err := fn.Call(pluginCtx); err != nil {
+			p.instancePool.close(ctx)
 			cancel()
+			compiled.Close(ctx) //nolint:errcheck
 			return fmt.Errorf("on_load %s: %w", name, err)
 		}
 	}
 
+	r.mu.Lock()
 	r.plugins[name] = p
+	r.mu.Unlock()
 	return nil
 }
 
 // Unload cleans up the plugin and closes all instances in the pool.
 func (r *Runtime) Unload(ctx context.Context, name string) error {
-	p, exists := r.plugins[name]
+	r.loadMu.Lock()
+	defer r.loadMu.Unlock()
+	p, exists := r.get(name)
 	if !exists {
 		return fmt.Errorf("plugin %q not found", name)
 	}
 
-	if mod, ok := p.instancePool.Get().(api.Module); ok {
+	if mod, err := p.instancePool.get(); err == nil {
 		if fn := mod.ExportedFunction("on_unload"); fn != nil {
 			_, _ = fn.Call(ctx)
 		}
+		p.instancePool.put(mod)
 	}
 
+	p.instancePool.close(ctx)
 	p.cancel()
 	if err := p.compiled.Close(ctx); err != nil {
 		return fmt.Errorf("close compiled %s: %w", name, err)
 	}
 
+	r.mu.Lock()
 	delete(r.plugins, name)
+	r.mu.Unlock()
 	return nil
 }
 
@@ -104,8 +113,9 @@ type PluginInfo struct {
 
 // List returns metadata for all loaded plugins.
 func (r *Runtime) List() []PluginInfo {
-	out := make([]PluginInfo, 0, len(r.plugins))
-	for _, p := range r.plugins {
+	plugins := r.snapshot()
+	out := make([]PluginInfo, 0, len(plugins))
+	for _, p := range plugins {
 		out = append(out, PluginInfo{Name: p.name, Path: p.path})
 	}
 	return out

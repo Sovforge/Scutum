@@ -3,15 +3,29 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 
 	_ "modernc.org/sqlite"
 )
 
-type SQLiteDriver struct{}
+type SQLiteDriver struct {
+	// Key, when set, opens the database encrypted at rest (see
+	// sqlite_encryption.go). dsn must then be a plain file path.
+	Key []byte
+}
 
 func (d SQLiteDriver) Open(dsn string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", dsn)
+	var db *sql.DB
+	var err error
+	if d.Key != nil {
+		if strings.HasPrefix(dsn, "file:") || strings.Contains(dsn, "?") {
+			return nil, fmt.Errorf("an encrypted SQLite database needs a plain file path, not %q", dsn)
+		}
+		db, err = sql.Open("sqlite3", sqliteURI(dsn, d.Key))
+	} else {
+		db, err = sql.Open("sqlite", dsn)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -392,6 +406,16 @@ CREATE TABLE IF NOT EXISTS nodes (
 		value     TEXT NOT NULL DEFAULT '',
 		PRIMARY KEY (node_id, label_key)
 	);
+
+	CREATE TABLE IF NOT EXISTS placement_history (
+		id         TEXT PRIMARY KEY,
+		workload   TEXT NOT NULL,
+		dry_run    INTEGER NOT NULL DEFAULT 0,
+		spec       TEXT NOT NULL,
+		result     TEXT NOT NULL,
+		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+	);
+	CREATE INDEX IF NOT EXISTS idx_placement_history_workload ON placement_history(workload, created_at);
 
 	CREATE TABLE IF NOT EXISTS node_groups (
 		id          TEXT PRIMARY KEY,

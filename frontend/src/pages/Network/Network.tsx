@@ -88,7 +88,7 @@ function Network() {
     loadNetwork()
   }, [])
 
-  const hubNode = nodes.find((n) => n.type === 'hub' || n.type === 'combined') ?? nodes[0]
+  const hubNode = nodes.find((n) => n.type === 'hub') ?? nodes[0]
 
   const peerByKey: Record<string, PeerStatus> = {}
   for (const p of wgPeers) peerByKey[p.public_key] = p

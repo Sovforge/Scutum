@@ -26,7 +26,7 @@ import {
 import styles from './Dashboard.module.css'
 
 function roleVariant(role: string) {
-  return role === 'hub' ? 'success' : role === 'combined' ? 'warning' : 'neutral'
+  return role === 'hub' ? 'success' : 'neutral'
 }
 
 function fmtBytes(n: number): string {

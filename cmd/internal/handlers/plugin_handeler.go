@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -11,16 +12,47 @@ import (
 	plugin "scutum/cmd/internal/plugins"
 )
 
+// pluginRecordStore persists which plugins are loaded, so they are loaded
+// again on startup.
+type pluginRecordStore interface {
+	SavePlugin(ctx context.Context, name, path string) error
+	DeletePlugin(ctx context.Context, name string) error
+}
+
 type PluginHandler struct {
 	runtime   *plugin.Runtime
 	registrar *plugin.RouteRegistrar
+	store     pluginRecordStore // nil: nothing is persisted
 }
 
-func NewPluginHandler(rt *plugin.Runtime, rr *plugin.RouteRegistrar) *PluginHandler {
+func NewPluginHandler(rt *plugin.Runtime, rr *plugin.RouteRegistrar, store pluginRecordStore) *PluginHandler {
 	return &PluginHandler{
 		runtime:   rt,
 		registrar: rr,
+		store:     store,
 	}
+}
+
+// loadAndSave loads a plugin and records it for startup. If recording fails
+// the plugin is unloaded again, so the running state matches what a restart
+// would bring back.
+func (h *PluginHandler) loadAndSave(ctx context.Context, name, path string) (int, error) {
+	if !plugin.ValidName(name) {
+		return http.StatusBadRequest, fmt.Errorf("invalid plugin name: use letters, digits, '-' and '_' (max 64)")
+	}
+	if h.runtime.Loaded(name) {
+		return http.StatusConflict, fmt.Errorf("plugin %q is already loaded; unload it first", name)
+	}
+	if err := h.runtime.Load(ctx, name, path, h.registrar); err != nil {
+		return http.StatusUnprocessableEntity, fmt.Errorf("failed to load plugin: %w", err)
+	}
+	if h.store != nil {
+		if err := h.store.SavePlugin(ctx, name, path); err != nil {
+			_ = h.runtime.Unload(ctx, name)
+			return http.StatusInternalServerError, fmt.Errorf("failed to record plugin: %w", err)
+		}
+	}
+	return http.StatusOK, nil
 }
 
 type loadRequest struct {
@@ -38,8 +70,8 @@ func (h *PluginHandler) HandleLoad(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "name and path are required", http.StatusBadRequest)
 		return
 	}
-	if err := h.runtime.Load(r.Context(), req.Name, req.Path, h.registrar); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if status, err := h.loadAndSave(r.Context(), req.Name, req.Path); err != nil {
+		http.Error(w, err.Error(), status)
 		return
 	}
 	audit("PLUGIN_LOADED", r, "plugin_name", req.Name, "plugin_path", req.Path)
@@ -57,6 +89,12 @@ func (h *PluginHandler) HandleUnload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if h.store != nil {
+		if err := h.store.DeletePlugin(r.Context(), name); err != nil {
+			http.Error(w, "plugin unloaded, but removing its record failed; it will load again on restart: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
 	audit("PLUGIN_UNLOADED", r, "plugin_name", name)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("plugin unloaded"))
@@ -73,10 +111,6 @@ func mustJSON(v any) []byte {
 	return b
 }
 
-type pluginUploadStore interface {
-	RegisterPlugin(ctx context.Context, id, name, path string) error
-}
-
 // HandleUpload accepts a multipart .wasm upload, saves it, and loads it.
 func (h *PluginHandler) HandleUpload(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
@@ -85,8 +119,12 @@ func (h *PluginHandler) HandleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	name := r.FormValue("name")
-	if name == "" {
-		http.Error(w, "name is required", http.StatusBadRequest)
+	if !plugin.ValidName(name) {
+		http.Error(w, "name is required: letters, digits, '-' and '_' (max 64)", http.StatusBadRequest)
+		return
+	}
+	if h.runtime.Loaded(name) {
+		http.Error(w, "plugin "+name+" is already loaded; unload it first", http.StatusConflict)
 		return
 	}
 
@@ -111,21 +149,32 @@ func (h *PluginHandler) HandleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	destPath := filepath.Join(pluginsDir, filepath.Base(header.Filename))
-	f, err := os.Create(destPath)
+	// Stored by plugin name, not upload filename, so one plugin's upload can
+	// never overwrite or delete another plugin's file.
+	destPath := filepath.Join(pluginsDir, name+".wasm")
+	tmp, err := os.CreateTemp(pluginsDir, name+".*.uploading")
 	if err != nil {
 		http.Error(w, "failed to save plugin", http.StatusInternalServerError)
 		return
 	}
-	defer f.Close()
-	if _, err := io.Copy(f, file); err != nil {
+	_, copyErr := io.Copy(tmp, file)
+	closeErr := tmp.Close()
+	if copyErr != nil || closeErr != nil {
+		os.Remove(tmp.Name())
 		http.Error(w, "failed to write plugin", http.StatusInternalServerError)
 		return
 	}
+	if err := os.Rename(tmp.Name(), destPath); err != nil {
+		os.Remove(tmp.Name())
+		http.Error(w, "failed to save plugin", http.StatusInternalServerError)
+		return
+	}
 
-	if err := h.runtime.Load(r.Context(), name, destPath, h.registrar); err != nil {
-		os.Remove(destPath)
-		http.Error(w, "failed to load plugin: "+err.Error(), http.StatusInternalServerError)
+	if status, err := h.loadAndSave(r.Context(), name, destPath); err != nil {
+		if status != http.StatusConflict { // a concurrent upload of this name owns the file
+			os.Remove(destPath)
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 

@@ -248,7 +248,7 @@ func relayDockerRequest(ctx context.Context, node store.NodeRecord, method, path
 		req.Header.Set("X-Scutum-Hub-Sig", sig)
 	}
 	client := &http.Client{Timeout: 3 * time.Minute, Transport: &http.Transport{TLSClientConfig: proxyTLSConfig}}
-	resp, err := client.Do(req)
+	resp, err := doTracedHubRequest(client, req, node.ID)
 	if err != nil {
 		return nil, err
 	}

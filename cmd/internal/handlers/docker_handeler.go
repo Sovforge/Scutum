@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,6 +33,8 @@ type DockerHandler struct {
 	nodeStore  nodeProxyStore
 	secrets    secretsValueStore
 	groupStore dockerGroupStore
+	placement  placementStore // nil except on a hub (SetPlacementStore)
+	probe      NodeProbe      // nil: probe nodes for real
 }
 
 func NewDockerHandler(ns nodeProxyStore, secrets secretsValueStore) *DockerHandler {
@@ -55,6 +58,21 @@ func (h *DockerHandler) SetGroupStore(gs dockerGroupStore) {
 // socket; production code never needs to call this.
 func (h *DockerHandler) SetClient(c *clients.DockerClient) {
 	h.client = c
+}
+
+// HandleEngine reports which container engine (Docker or Podman) this node
+// uses, its version, and the API version Scutum negotiated with it.
+func (h *DockerHandler) HandleEngine(w http.ResponseWriter, r *http.Request) {
+	if proxyRequest(w, r, nil, h.nodeStore) {
+		return
+	}
+	info, err := h.client.Engine(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(info)
 }
 
 // PostDeploy handles the deployment of a new container based on the user's request.
@@ -209,7 +227,22 @@ func (h *DockerHandler) Stop(ctx context.Context, id string) error {
 // Restart stops and then starts a container.
 func (h *DockerHandler) Restart(ctx context.Context, id string) error {
 	path := fmt.Sprintf("/containers/%s/restart?t=10", id)
-	return h.client.Do("POST", path, nil, nil)
+	err := h.client.Do("POST", path, nil, nil)
+	var apiErr *clients.APIError
+	if err == nil || !errors.As(err, &apiErr) || apiErr.StatusCode < 500 {
+		return err
+	}
+	// Rootless Podman's restart can fail while tearing down the container's
+	// network namespace (on Ubuntu, AppArmor's pasta profile denies the
+	// signal), although stop followed by start works. A restart is exactly
+	// that, so fall back to it on Podman.
+	if info, engErr := h.client.Engine(ctx); engErr != nil || info.Name != "Podman" {
+		return err
+	}
+	if stopErr := h.Stop(ctx, id); stopErr != nil {
+		return err
+	}
+	return h.Start(ctx, id)
 }
 
 // Kill sends an immediate SIGKILL to the container.
@@ -594,10 +627,23 @@ func (h *DockerHandler) HandleLogsJSON(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleDeployCompose runs docker compose up for the provided YAML body.
+//
+// A JSON body ({"name", "compose", "placement", "dry_run"}) instead lets the
+// hub choose the nodes from a placement spec (see placement.go). A raw YAML
+// body may name its Compose project with ?project=.
 func (h *DockerHandler) HandleDeployCompose(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 512*1024))
 	if err != nil {
 		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if isJSONRequest(r) {
+		h.handlePlacedDeploy(w, r, body, false)
+		return
+	}
+	project := r.URL.Query().Get("project")
+	if project != "" && !ValidWorkloadName(project) {
+		http.Error(w, "invalid project name", http.StatusBadRequest)
 		return
 	}
 
@@ -615,16 +661,24 @@ func (h *DockerHandler) HandleDeployCompose(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if _, err := exec.LookPath("docker"); err != nil {
+	// Checked here rather than with requireDocker on the route, so a hub
+	// without a local engine can still place workloads on other nodes.
+	if !utils.IsDockerAvailable() {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		json.NewEncoder(w).Encode(map[string]string{
-			"error": "docker CLI not found in PATH; install docker on this node to use Compose deployments",
+			"error": "No container engine (Docker or Podman) is available on this node: mount its socket or set DOCKER_HOST",
 		})
 		return
 	}
+	if _, err := composeCommand(); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
 
-	out, err := h.applyComposeLocally(r.Context(), body)
+	out, err := h.applyComposeLocally(r.Context(), body, project)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -645,7 +699,10 @@ func (h *DockerHandler) HandleDeployCompose(w http.ResponseWriter, r *http.Reque
 // Callers are responsible for checking docker availability first; on
 // failure the returned string is the command's combined output, suitable
 // to surface directly to a user or sync-history record.
-func (h *DockerHandler) applyComposeLocally(ctx context.Context, body []byte) (string, error) {
+//
+// project, when set, is the Compose project name (-p); otherwise Compose
+// derives one itself.
+func (h *DockerHandler) applyComposeLocally(ctx context.Context, body []byte, project string) (string, error) {
 	tmp, err := os.CreateTemp("", "compose-*.yml")
 	if err != nil {
 		return "", fmt.Errorf("create temp file: %w", err)
@@ -661,11 +718,39 @@ func (h *DockerHandler) applyComposeLocally(ctx context.Context, body []byte) (s
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, "docker", "compose", "-f", tmp.Name(), "up", "-d").CombinedOutput()
+	compose, err := composeCommand()
 	if err != nil {
-		return string(out), fmt.Errorf("docker compose up -d failed")
+		return err.Error(), err
+	}
+	args := append(compose[1:], "-f", tmp.Name())
+	if project != "" {
+		args = append(args, "-p", project)
+	}
+	args = append(args, "up", "-d")
+	cmd := exec.CommandContext(ctx, compose[0], args...)
+	// Point the CLI at the same engine Scutum uses (e.g. an auto-detected
+	// Podman socket), not its own default.
+	cmd.Env = os.Environ()
+	if ep, found, epErr := utils.ResolveDockerEndpoint(); epErr == nil && found {
+		cmd.Env = append(cmd.Env, "DOCKER_HOST="+ep.String())
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("%s up -d failed", strings.Join(compose, " "))
 	}
 	return string(out), nil
+}
+
+// composeCommand returns the Compose CLI to run, without its arguments:
+// `docker compose`, the standalone `docker-compose`, or `podman compose`,
+// whichever is installed first. All of them talk to the engine in DOCKER_HOST.
+func composeCommand() ([]string, error) {
+	for _, c := range [][]string{{"docker", "compose"}, {"docker-compose"}, {"podman", "compose"}} {
+		if _, err := exec.LookPath(c[0]); err == nil {
+			return c, nil
+		}
+	}
+	return nil, errors.New("no Compose CLI found in PATH; install docker compose, docker-compose or podman compose on this node to use Compose deployments")
 }
 
 // HandleContainerTraces scrapes the last N log lines of a container, extracts

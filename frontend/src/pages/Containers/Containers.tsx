@@ -17,6 +17,8 @@ import {
   ApiError,
   deployCompose,
   listContainers,
+  getDockerEngine,
+  type DockerEngine,
   listGroupImages,
   listImages,
   listNodeGroups,
@@ -37,6 +39,7 @@ import {
 } from '../../lib/api'
 import { useNodeSelection } from '../../lib/nodeSelection'
 import styles from './Containers.module.css'
+import PlacementDeploy from './PlacementDeploy'
 
 type Filter = 'all' | 'running' | 'exited' | 'paused'
 const FILTERS: Filter[] = ['all', 'running', 'exited', 'paused']
@@ -75,6 +78,7 @@ function Containers() {
   const { selectNode } = useNodeSelection()
 
   const [groups, setGroups] = useState<Group[]>([])
+  const [engines, setEngines] = useState<Record<string, DockerEngine>>({})
   const [loading, setLoading] = useState(true)
   const [apiError, setApiError] = useState('')
   const [search, setSearch] = useState('')
@@ -90,11 +94,20 @@ function Containers() {
         { id: 'local', name: 'Local', role: 'hub' },
         ...nodes.filter((n) => n.type !== 'hub').map((n) => ({ id: n.id, name: n.name, role: n.type, nodeId: n.id })),
       ]
-      const results = await Promise.allSettled(targets.map((t) => listContainers(t.nodeId)))
+      const [results, engineResults] = await Promise.all([
+        Promise.allSettled(targets.map((t) => listContainers(t.nodeId))),
+        Promise.allSettled(targets.map((t) => getDockerEngine(t.nodeId))),
+      ])
       setGroups(targets.map((t, i) => {
         const res = results[i]
         return { node: t, containers: res.status === 'fulfilled' ? res.value : [] }
       }))
+      const found: Record<string, DockerEngine> = {}
+      targets.forEach((t, i) => {
+        const res = engineResults[i]
+        if (res.status === 'fulfilled') found[t.id] = res.value
+      })
+      setEngines(found)
     } catch (e) {
       setApiError(e instanceof ApiError ? e.message : 'Failed to load containers')
     } finally {
@@ -211,6 +224,7 @@ function Containers() {
   const [showDeploy, setShowDeploy] = useState(false)
   const [deployNodes, setDeployNodes] = useState<NodeRecord[]>([])
   const [deployNodeId, setDeployNodeId] = useState('')
+  const [deployMode, setDeployMode] = useState<'node' | 'placement'>('node')
   const [deployFile, setDeployFile] = useState<File | null>(null)
   const [deploying, setDeploying] = useState(false)
   const [deployError, setDeployError] = useState('')
@@ -478,15 +492,27 @@ function Containers() {
             <form className={styles.deployForm} onSubmit={runDeploy}>
               <div className={styles.deployFields}>
                 <Select
-                  label="Target node"
-                  id="deployNode"
-                  value={deployNodeId}
-                  onChange={(e) => setDeployNodeId(e.target.value)}
+                  label="Placement"
+                  id="deployMode"
+                  value={deployMode}
+                  onChange={(e) => setDeployMode(e.target.value as 'node' | 'placement')}
                   options={[
-                    { value: '', label: 'Local (this node)' },
-                    ...deployNodes.map((n) => ({ value: n.id, label: `${n.name} — ${n.address}` })),
+                    { value: 'node', label: 'Specific node' },
+                    { value: 'placement', label: 'Placement policy (hub picks the nodes)' },
                   ]}
                 />
+                {deployMode === 'node' && (
+                  <Select
+                    label="Target node"
+                    id="deployNode"
+                    value={deployNodeId}
+                    onChange={(e) => setDeployNodeId(e.target.value)}
+                    options={[
+                      { value: '', label: 'Local (this node)' },
+                      ...deployNodes.map((n) => ({ value: n.id, label: `${n.name} — ${n.address}` })),
+                    ]}
+                  />
+                )}
                 <div className="field">
                   <label htmlFor="composeFile">Compose file</label>
                   <div className={deployFile ? `${styles.dropzone} ${styles.dropzoneActive}` : styles.dropzone}>
@@ -499,14 +525,20 @@ function Containers() {
                   </div>
                 </div>
               </div>
-              {deployError && <Callout variant="danger">{deployError}</Callout>}
-              {deployOutput && <Callout variant="success">{deployOutput}</Callout>}
-              <div className={styles.deployActions}>
-                <Button type="submit" disabled={!deployFile || deploying}>
-                  <Upload size={14} />
-                  {deploying ? 'Deploying…' : 'Deploy stack'}
-                </Button>
-              </div>
+              {deployMode === 'placement' ? (
+                <PlacementDeploy file={deployFile} onDeployed={loadContainers} />
+              ) : (
+                <>
+                  {deployError && <Callout variant="danger">{deployError}</Callout>}
+                  {deployOutput && <Callout variant="success">{deployOutput}</Callout>}
+                  <div className={styles.deployActions}>
+                    <Button type="submit" disabled={!deployFile || deploying}>
+                      <Upload size={14} />
+                      {deploying ? 'Deploying…' : 'Deploy stack'}
+                    </Button>
+                  </div>
+                </>
+              )}
             </form>
           )}
         </Section>
@@ -548,6 +580,11 @@ function Containers() {
                 title={group.node.name}
                 action={
                   <div className={styles.sectionActions}>
+                    {engines[group.node.id] && (
+                      <Badge variant="neutral">
+                        {engines[group.node.id].name} {engines[group.node.id].version} · API {engines[group.node.id].negotiated_api_version}
+                      </Badge>
+                    )}
                     <Badge variant="neutral">
                       {groupRunning}/{group.containers.length} running
                     </Badge>

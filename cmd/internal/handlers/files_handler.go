@@ -210,7 +210,7 @@ func relayFileToNode(ctx context.Context, node store.NodeRecord, filename, destP
 	}
 
 	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: proxyTLSConfig}}
-	resp, err := client.Do(req)
+	resp, err := doTracedHubRequest(client, req, node.ID)
 	if err != nil {
 		return fmt.Errorf("relay to node: %w", err)
 	}

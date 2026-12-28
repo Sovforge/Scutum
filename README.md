@@ -38,6 +38,7 @@
 - [🛡️ The Scutum Advantage](#the-sovereign-advantage)
 - [🔗 Hub Federation](#hub-federation)
 - [🏷️ Node Groups and Labels](#node-groups-and-labels)
+- [🅰️ Ansible Inventory](#ansible-inventory)
 - [📋 CRA Compliance Report](#cra-compliance-report)
 - [🔔 Webhook Notifications](#webhook-notifications)
 - [🔗 SCIM 2.0 Provisioning](#scim-20-provisioning)
@@ -119,7 +120,7 @@ docker run -d \
   --health-timeout 5s \
   --health-start-period 10s \
   --health-retries 3 \
-  ghcr.io/Sovforge/scutum:latest
+  ghcr.io/sovforge/scutum:latest
 ```
 
 Open the UI in your browser (accept the self-signed cert warning):
@@ -149,24 +150,51 @@ docker run -d \
   -e PORT=8081 \
   -e CERT_FILE=/secrets/server.crt \
   -e KEY_FILE=/secrets/server.key \
-  ghcr.io/Sovforge/scutum:latest
+  ghcr.io/sovforge/scutum:latest
 ```
 
-The agent will start. Note its **node address** (`host:port`) from the logs — you'll need it when registering the node in the hub UI.
+Open the agent's setup wizard at `https://<laptop-ip>:8081`. Leave it on the **Mesh** step for now — it needs values from the hub.
 
 ---
 
-### 3. Register & Approve the Node (UI)
+### 3. Create a join token (Hub UI)
 
-* Open the **Scutum UI** on your VPS
-* Navigate to **Nodes** → **Add Node**
-* Enter the agent's address as `<laptop-ip>:8081` and approve it
+* Open the **Scutum UI** on your VPS through its public address (`https://<your-vps-ip>:8080`) and go to **Nodes** → **Enroll peer**
+* Click **Create join token** and copy the token
+
+The token works once and expires after 24 hours. It carries the hub's WireGuard endpoint and key, the mesh subnet, a free mesh address reserved for the new node, the hub's proxy key, and the fingerprint of the hub's TLS certificate, so the Remote only talks to your hub. Treat it like a password.
 
 ---
 
-### 4. Verify the Mesh
+### 4. Join from the Remote's setup wizard (Laptop)
 
-Within minutes, both nodes should appear connected in the UI and begin routing traffic through an encrypted WireGuard mesh.
+* Choose **Node role: Remote**
+* Paste the token into **Join token**. Every hub field fills in
+* Click **Connect to hub**
+
+The Remote sets up its tunnel and enrolls itself with the hub. By default it is trusted straight away. If you turn on **Require approval for new nodes** under **Settings → General → Node Defaults**, it joins as *pending* and gets no tunnel until you click **Approve** on the hub's **Nodes** page.
+
+<details>
+<summary>Joining without a token</summary>
+
+Use this if the hub requires client certificates (`CA_CERT_FILE`), which a new Remote can't present.
+
+1. On the hub, open **Nodes** → **Enroll peer** and copy **This hub's public key**, the hub endpoint shown under it (`<your-vps-ip>:51820`) and the **Hub proxy key**.
+2. In the Remote's wizard, choose **Node role: Remote** and fill in:
+   * **Mesh IP address**: a free address on the hub's subnet, for example `10.100.5.2/24`
+   * **Hub endpoint**, **Hub public key** and **Hub proxy key**: the values from step 1
+   * **Hub allowed IPs**: the hub's mesh subnet, for example `10.100.5.0/24`
+   * **Hub API address**: the hub's mesh IP and API port, for example `10.100.5.1:8080`
+3. Click **Connect to hub** and copy the **WireGuard public key** from the summary page.
+4. Back on the hub, in **Nodes** → **Enroll peer**, enter that key, an endpoint of `<laptop-ip>:51820` (just a starting value; the hub learns the real one from the Remote's first handshake) and the Remote's mesh IP as a single host, for example `10.100.5.2/32`. Click **Enroll peer**.
+
+</details>
+
+---
+
+### 5. Verify the Mesh
+
+Within a minute the Remote completes a WireGuard handshake with the hub and shows as connected on the **Nodes** page.
 
 ---
 
@@ -245,9 +273,9 @@ helm upgrade --install scutum ./helm/scutum \
 |---|---|
 | **WireGuard** | Requires `NET_ADMIN` capability and the kernel WireGuard module (built-in since kernel 5.6). The chart adds these automatically. |
 | **HA (replicas > 1)** | Requires an external database (`database.url`). SQLite is single-writer only. |
-| **Docker features** | Disabled by default. Set `docker.enabled: true` only on nodes where Docker (not containerd) is the runtime — the socket is mounted as a `hostPath`. |
-| **NAT roaming** | Edge nodes (e.g. laptops) re-register their WireGuard endpoint with the hub every 2 minutes, so the tunnel recovers automatically after a network change without a restart. |
-| **Hub-and-spoke routing** | For two edge nodes behind different NATs to reach each other, configure their WireGuard `AllowedIPs` to include the full mesh CIDR — traffic is relayed through the hub. |
+| **Docker features** | Disabled by default. Set `docker.enabled: true` only on nodes where Docker or Podman (not containerd) is the runtime — the socket is mounted as a `hostPath`. For Podman, set `docker.socketPath: /run/podman/podman.sock`. |
+| **NAT roaming** | Edge nodes (e.g. laptops) send a WireGuard keepalive to the hub every 25 seconds, so when a node's public IP or NAT mapping changes the hub picks up the new endpoint from the next packet, and the tunnel recovers without a restart. Each edge also registers its endpoint with the hub once at startup. |
+| **Hub relay fallback** | Edge nodes connect to each other directly (see [Architecture](#architecture)). For the hub relay to work when a direct path can't be opened, set each edge's hub `AllowedIPs` to the full mesh CIDR. |
 
 ### Running the tests
 
@@ -322,8 +350,12 @@ Once reconciled, both resources expose status:
 ```bash
 kubectl get scutumhub hub -n scutum -o wide
 kubectl get scutumnode edge-london -n scutum -o wide
-# PHASE column shows: Pending → Provisioning → Ready
 ```
+
+| Resource | Phases |
+|---|---|
+| `ScutumHub` | `Pending` (StatefulSet or WireGuard load balancer not ready yet) → `Running`, or `Error` |
+| `ScutumNode` | `Enrolling` (creating the node through the hub API) → `Configuring` (edge pod starting and connecting to the hub) → `Running`, or `Error` |
 
 ---
 
@@ -335,25 +367,36 @@ It is a single statically-linked binary designed for engineers who want to manag
 
 ## 🧩 Core Concepts
 
-- **Hub**: A node with a public IP that coordinates P2P introductions and NAT traversal. Any $5/mo VPS works — the Hub signals peers but does not relay traffic once the mesh is up.
+- **Hub**: A node with a public IP that every Remote connects to. It introduces Remotes to each other and relays traffic only when two Remotes can't reach each other directly. Any $5/mo VPS works.
 - **Remote**: A node (behind NAT/Firewall) that establishes outbound-only connections to a Hub.
 - **Mesh**: The WireGuard-based encrypted overlay connecting all nodes.
 - **Store**: The encrypted state engine (SQLite/Postgres) residing within your perimeter.
 - **Agent**: The background process on each node that reconciles workloads.
-- **Enrollment**: Nodes are admitted by **manual approval only**. A Remote generates a node ID on first start; an admin approves it via the UI before any mesh keys are issued. No node is ever auto-trusted.
+- **Enrollment**: Nodes are admitted **manually only**. An admin enrolls each Remote on the hub with its WireGuard public key; the hub assigns the node ID (a UUID) at that point. With **Require approval** on, enrolled nodes also wait for an explicit approval. Nodes are never auto-discovered or auto-trusted.
 
 ## 🏗️ Architecture
 
-Scutum turns any set of nodes into an encrypted mesh. Unlike traditional VPNs, there is no central relay—data and control flow directly between peers.
+Scutum turns any set of nodes into an encrypted WireGuard mesh where Remotes talk to each other directly.
 
-**The Hub Requirement:** To facilitate P2P connections without relying on third-party STUN/TURN services, at least one node (the **Hub**) must have a **publicly accessible IP**. The Hub acts as the signaling point to allow peers behind CGNAT or strict firewalls to find each other. Once connected, traffic is strictly P2P.
+**The Hub Requirement:** Remotes only ever dial out, so at least one node (the **Hub**) must have a **publicly accessible IP**. No third-party STUN/TURN service is involved.
+
+**How direct connections are made:**
+
+1. Every Remote opens a WireGuard tunnel to the Hub. The Hub sees the public address and port each Remote's NAT assigned to that tunnel.
+2. Every 30 seconds, and immediately when network policies change, the Hub sends each Remote a signed list of the other Remotes: their public key, that observed address, and their mesh IP.
+3. Each Remote adds the others as direct WireGuard peers. Both ends send handshakes to each other's observed address at the same time, which opens a path through most home, office and cloud NATs.
+4. If a direct peer hasn't completed a handshake within 90 seconds, or its handshake goes stale, the Remote removes it and traffic for that node goes through the Hub again. The direct path is retried every 10 minutes.
+
+`GET /api/mesh/status` shows the current path to each peer (`direct`, `connecting` or `relayed`) on a Remote, and the last push to each Remote on the Hub.
+
+> **Network policies and direct paths:** policies are enforced on the Hub's forwarding path. While any policy is enabled, or default-deny is on, the Hub hands out no direct peers, so all Remote-to-Remote traffic goes through the Hub and every policy applies.
 
 *Multiple Hubs can be designated for High-Availability (HA) mesh coordination.*
 
 ```mermaid
 graph TD
     subgraph internet["Internet"]
-        HUB["Hub Node\n(Public IP - Signaling)"]
+        HUB["Hub Node\n(Public IP - Introductions & relay fallback)"]
     end
 
     subgraph siteA["Site A (NAT/CGNAT)"]
@@ -367,14 +410,14 @@ graph TD
     UI["Control UI"]
 
     UI -- "1. Enroll & approve" --> HUB
-    RA -- "2. Outbound handshake" --> HUB
-    RB -- "2. Outbound handshake" --> HUB
-    HUB -. "3. Exchange WireGuard keys" .-> RA
-    HUB -. "3. Exchange WireGuard keys" .-> RB
+    RA -- "2. Outbound WireGuard tunnel" --> HUB
+    RB -- "2. Outbound WireGuard tunnel" --> HUB
+    HUB -. "3. Signed peer list (keys + observed endpoints)" .-> RA
+    HUB -. "3. Signed peer list (keys + observed endpoints)" .-> RB
     RA == "4. Direct P2P - WireGuard - E2E Encrypted" ==> RB
 ```
 
-> The Hub brokers the initial handshake only. Once peers have exchanged keys, all data flows directly between them — the Hub is not in the data path.
+> Once a direct path is up, data between two Remotes flows straight between them and the Hub is not in the data path. The Hub only carries their traffic when no direct path can be opened (for example, both Remotes behind symmetric NATs) or while network policies are in force.
 
 ## 🎯 Who is Scutum for?
 
@@ -391,8 +434,8 @@ graph TD
 - **Zero-Trust Enrollment**: Security is enforced through **explicit manual enrollment**. Nodes are never auto-discovered or auto-trusted.
 - **Enterprise Key Management (KMS)**: Secure master keys via HashiCorp Vault, AWS KMS, GCP, or Azure.
 - **Emergency Recovery**: Uses **Shamir's Secret Sharing (SSS)** for local KMS to split master keys into multiple recovery shares.
-- **Database Agnostic**: Supports encrypted **SQLite** for the edge, plus **PostgreSQL** and **MySQL** for HA clusters.
-- **Forensic Observability**: Native OpenTelemetry integration for live logs, metrics, and distributed P2P traces.
+- **Database Agnostic**: Supports **SQLite** for the edge (optionally [encrypted at rest](#encrypted-sqlite)), plus **PostgreSQL** and **MySQL** for HA clusters.
+- **Forensic Observability**: Native OpenTelemetry integration for live logs, metrics, and distributed traces: requests the hub relays to a node carry a W3C `traceparent` header, so hub and node spans join into one trace in any OTLP backend.
 - **Live Terminal**: Web-based `exec` access to both **Docker containers** and **Kubernetes pods**, routed directly through the mesh.
 
 ---
@@ -413,11 +456,49 @@ Cloud-managed services offer convenience but introduce vendor lock-in, reliance 
 
 ### Prerequisites
 - **Docker**: The only requirement for deployment.
-- **Public IP**: At least one node (the Hub) requires a public-facing IP to coordinate the mesh. Any minimal VPS ($5/mo DigitalOcean, Hetzner CX11, etc.) is sufficient — the Hub signals peers but does not relay data traffic.
+- **Public IP**: At least one node (the Hub) requires a public-facing IP to coordinate the mesh. Any minimal VPS ($5/mo DigitalOcean, Hetzner CX11, etc.) is sufficient — the Hub only relays traffic between Remotes that can't connect directly.
 - **Kernel Module (Optional)**: For maximum performance, ensure `wireguard` is loaded on the host. If missing, the container automatically installs and configures `wireguard-go` as a fallback.
 
 ### Multi-Runtime Workload Deployment
 Scutum supports deploying declarative stacks using a **GitOps workflow**. Simply point the control plane to your repository, and the agents will reconcile the state of your **Docker** (Compose-style) and **Kubernetes** (Pod/Manifest) workloads directly through the mesh.
+
+### Workload Placement
+
+Instead of picking a node for every Compose deployment, give the hub a **placement policy** and let it choose. In the UI: **Containers → Deploy → Placement policy**. Via the API: send JSON to `POST /api/docker/deploy-compose`.
+
+```json
+{
+  "name": "web",
+  "compose": "services:\n  web:\n    image: nginx\n",
+  "placement": {
+    "replicas": 2,
+    "require_labels": { "region": "eu" },
+    "prefer_labels": { "gpu": "true" },
+    "node_types": ["remote"],
+    "groups": ["edge"],
+    "min_free_cpu_percent": 20,
+    "min_free_memory_percent": 20,
+    "anti_affinity": ["db"]
+  }
+}
+```
+
+| Rule | Effect |
+| :--- | :--- |
+| `require_labels` | The node must have every label with exactly this value |
+| `prefer_labels` | Each matching label raises the node's score |
+| `node_types`, `groups` | Only these node types, or members of these node groups (by name or ID) |
+| `min_free_cpu_percent`, `min_free_memory_percent` | Skip nodes with less free capacity, measured when the policy is evaluated |
+| `affinity` | Only nodes already running at least one of these workloads |
+| `anti_affinity` | Never on nodes running any of these workloads |
+| `replicas` | How many nodes to deploy to, one copy each (default 1) |
+
+- **Workload name:** `name` is the workload's name and its Compose project name, which is how affinity rules recognise it on a node.
+- **Selection:** among the nodes that match, the hub deploys to the highest-scoring ones. Preferred labels and free capacity count, and a redeploy prefers nodes that already run the workload. Pending and unreachable nodes are skipped.
+- **Dry run:** `POST /api/docker/placement/dry-run` takes the same JSON and returns every node as `selected`, `eligible` or `skipped`, with reasons, without deploying.
+- **History:** `GET /api/docker/placement/history?workload=web` lists past placements, both deploys and dry runs.
+
+Placement runs on the hub. A raw YAML body to `/docker/deploy-compose` still deploys to one node, as before, and accepts `?project=<name>` to set the Compose project name.
 
 ---
 
@@ -431,13 +512,13 @@ Scutum supports deploying declarative stacks using a **GitOps workflow**. Simply
 | :--- | :--- | :--- |
 | **WireGuard mesh** | `wireguard` kernel module or `wireguard-go` installed + root / `CAP_NET_ADMIN` | Without elevated privileges the interface cannot be created |
 | **iptables / routing** | Root or `CAP_NET_ADMIN` | Required for mesh traffic to route correctly |
-| **Docker management** | `/var/run/docker.sock` accessible to the process | Run as root or add your user to the `docker` group |
+| **Docker / Podman management** | A Docker or Podman API socket accessible to the process | Add your user to the `docker` group, or use rootless Podman's socket (see [Docker and Podman](#docker-and-podman)) |
 | **Kubernetes management** | Valid `~/.kube/config` | Must point to a reachable cluster |
 | **WireGuard auto-install** | Root + internet access | Falls back gracefully if it cannot install |
 
 #### Prerequisites
 
-- Go 1.25+ and Node 20+ (to build from source)
+- Go 1.26+ and Node 20+ (to build from source)
 - `iproute2` and `wireguard-tools` installed on the host
 - Root or `CAP_NET_ADMIN` capability if you want the mesh to function
 
@@ -465,10 +546,12 @@ Environment variables:
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `PORT` | `8080` | HTTP listen port |
-| `DATA_DIR` | `./data` | Directory for the SQLite database and persistent state |
-| `SECRETS_DIR` | `./secrets` | Directory for TLS keys and KMS configuration |
-| `DATABASE_URL` | *(unset — uses SQLite)* | Postgres (`postgres://...`) or MySQL (`mysql://...`) DSN |
-| `LOG_LEVEL` | `info` | Log verbosity: `debug`, `info`, `warn`, or `error` |
+| `DATA_DIR` | `./data` (`/data` in the Docker image) | Directory for the SQLite database and persistent state. An install from v0.1.0 or earlier that has `../data` and no `./data` keeps using `../data`, with a warning in the log |
+| `SECRETS_DIR` | `./secrets` (`/secrets` in the Docker image) | Directory for TLS keys and KMS configuration. Falls back to an existing `../secrets` the same way as `DATA_DIR` |
+| `DATABASE_URL` | *(unset — uses SQLite)* | Postgres (`postgres://...`) or MySQL (`mysql://...`) DSN, or a path to a SQLite file |
+| `DB_ENCRYPTION` | `false` | Set to `true` to encrypt the SQLite database file at rest (see [Encrypted SQLite](#encrypted-sqlite)) |
+| `DOCKER_HOST` | *(auto-detected)* | Container engine API: `unix:///path/to.sock` or `tcp://host:port` (no TLS). See [Docker and Podman](#docker-and-podman) |
+| `LOG_LEVEL` | `info` | Log verbosity at startup: `debug`, `info`, `warn`, or `error`. It can also be changed at runtime under **Settings** |
 | `CERT_FILE` | `$SECRETS_DIR/server.crt` | Path to the TLS certificate |
 | `KEY_FILE` | `$SECRETS_DIR/server.key` | Path to the TLS private key |
 | `CA_CERT_FILE` | *(unset)* | Path to a CA certificate to enable mTLS client verification |
@@ -480,6 +563,46 @@ Environment variables:
 | `AUDIT_RETENTION_DAYS` | `365` | Days to retain audit log entries (CRA recommends ≥ 1 year) |
 | `HEALER_INTERVAL` | `30s` | How often the mesh healer reconciles peer state (Go duration string) |
 | `PLUGINS_DIR` | `/app/plugins` | Directory where uploaded WASM plugins are stored |
+
+### Encrypted SQLite
+
+Secrets (WireGuard keys, HMAC keys, OIDC client secrets, …) are always sealed by the KMS before they are written to any database. With `DB_ENCRYPTION=true`, the SQLite file itself is encrypted as well, so users, nodes, audit logs and the rest of the state can't be read from a copied disk or volume:
+
+- Every page of the database and its journal is encrypted with [Adiantum](https://github.com/ncruces/go-sqlite3/tree/main/vfs/adiantum) (XChaCha12 + AES), using a random 256-bit key.
+- The key is stored only sealed by the KMS, in `$SECRETS_DIR/db.key`. When the setup wizard switches the KMS provider, the key is re-sealed with the new one.
+- An existing unencrypted database is converted on the first start with `DB_ENCRYPTION=true`. The original is kept next to it as `scutum.db.pre-encryption`; delete it once you've confirmed everything works.
+- Once `db.key` exists, encryption stays on even if `DB_ENCRYPTION` is unset, so the database never becomes unreadable by accident.
+- Backups (`/admin/backups`) copy the encrypted file as is. To restore one you need `db.key` **and** the KMS it was sealed with (for the default local KMS, `$SECRETS_DIR/master.key`). Back up `$SECRETS_DIR` separately from `$DATA_DIR`.
+
+`DB_ENCRYPTION` applies to SQLite only. For PostgreSQL and MySQL, use the database server's own encryption at rest.
+
+### Docker and Podman
+
+Container management works with **Docker 20.10+** and **Podman 4+** (through Podman's Docker-compatible API). Scutum asks the engine which API versions it supports and uses the newest one both understand, from 1.45 down to 1.41. `GET /api/docker/engine` shows which engine a node uses and the negotiated version, and the engine is logged at startup.
+
+Scutum uses the engine in `DOCKER_HOST` (`unix://` or `tcp://`). Without it, it uses the first of these sockets that exists:
+
+1. `/var/run/docker.sock` (Docker)
+2. `/run/podman/podman.sock` (rootful Podman)
+3. `$XDG_RUNTIME_DIR/podman/podman.sock` (rootless Podman)
+4. `$XDG_RUNTIME_DIR/docker.sock` (rootless Docker)
+
+To use Podman, enable its API socket, then mount it where Scutum looks for the Docker socket, or point `DOCKER_HOST` at it:
+
+```bash
+# Rootful Podman
+sudo systemctl enable --now podman.socket
+docker run ... -v /run/podman/podman.sock:/var/run/docker.sock:ro ...   # or: podman run ...
+
+# Rootless Podman, with Scutum running directly on the host
+systemctl --user enable --now podman.socket
+```
+
+With Helm, set `docker.socketPath` to the Podman socket on the node (e.g. `/run/podman/podman.sock`).
+
+**Compose deployments** (including GitOps Compose sources) run `docker compose`, `docker-compose` or `podman compose`, whichever is installed, against the same engine. The Scutum image includes `docker compose`; when running Scutum directly on a host, install one of them.
+
+**Rootless Podman on Ubuntu:** Ubuntu's AppArmor profile for `pasta` (Podman's rootless network helper) blocks the signal Podman sends when it tears down a container's network, so stopping the last running container fails with `rootless netns: kill network process: permission denied` (Scutum works around it for restarts). Allow the signal by adding `signal (receive) peer=podman,` inside the `profile pasta` block of `/etc/apparmor.d/usr.bin.pasta`, then reload it with `sudo apparmor_parser -r /etc/apparmor.d/usr.bin.pasta`.
 
 ---
 
@@ -535,6 +658,26 @@ curl /api/groups/<group-id>/nodes
 
 ---
 
+## 🅰️ Ansible Inventory
+
+Run your own Ansible playbooks against Scutum-managed nodes, with Scutum as the inventory instead of a hand-maintained `hosts` file. **Scutum does not run playbooks itself:** it only serves the inventory, and Ansible runs on your own control node over your own SSH setup.
+
+- **Endpoint:** `GET /api/ansible/inventory` returns standard dynamic-inventory JSON, with groups plus `_meta.hostvars`. It accepts an API key in `X-API-Key` and needs `nodes:read`.
+- **Hosts** are approved nodes. `ansible_host` is the node's **mesh (WireGuard) IP**, never a public address, so the machine running Ansible must be on the mesh.
+- **Groups:** `scutum_hubs` and `scutum_remotes` by node type, one per node group (e.g. `edge_devices`), and one per label as `key_value` (e.g. `region_eu`).
+- **Host vars:** every label becomes a host var. Labels named `ansible_*`, such as `ansible_user` or `ansible_port`, set how Ansible connects.
+
+**Settings → Ansible** shows the endpoint and the current inventory, creates an API key, and offers the `scutum_inventory.py` script for download (also at `GET /api/ansible/inventory.py`):
+
+```bash
+export SCUTUM_API_KEY=<your API key>
+export SCUTUM_INSECURE=1   # only for a self-signed hub certificate (or set SCUTUM_CA_FILE)
+ansible-inventory -i scutum_inventory.py --graph
+ansible-playbook -i scutum_inventory.py site.yml
+```
+
+---
+
 ## 📋 CRA Compliance Report
 
 Generate a structured compliance report aligned with the **EU Cyber Resilience Act (CRA) 2024/2847**.
@@ -564,19 +707,27 @@ The report covers:
 | **Incidents** | All failed/denied audit events with actor, IP, and path |
 ## 🔔 Webhook Notifications
 
-Scutum can POST a signed JSON payload to any HTTP endpoint when key mesh events occur.
+Scutum can POST a signed JSON payload to any HTTP endpoint when key mesh events occur. Subscribe to `*` to receive every event.
 
 ### Supported events
 
-| Event | Trigger |
-|---|---|
-| `node.enrolled` | A new node is approved and added to the mesh |
-| `node.offline` | The healer marks a node as unreachable |
-| `node.online` | A previously offline node recovers |
-| `healer.service_restart` | The healer restarts a failing service |
-| `audit.critical` | A critical-severity audit event is logged |
-| `user.created` | A new user account is created |
-| `auth.sso_login` | A user authenticates via SSO |
+| Event | Trigger | Payload fields |
+|---|---|---|
+| `node.enrolled` | A node is added with approval off, or a pending node is approved | `node_id`, `node_name`, `node_type`, `address` |
+| `node.offline` | The healer sees a node's WireGuard handshake go stale (older than 3 minutes) | `node_id`, `public_key`, `endpoint` |
+| `node.online` | A node reported offline completes a fresh handshake again | `node_id`, `public_key`, `endpoint` |
+| `healer.service_restart` | The healer restarts a failing service | `service`, `success`, `error` |
+| `audit.critical` | A security-critical action is audited (see below) | `action`, `outcome`, `actor`, `actor_id`, `client_ip`, `path`, `details` |
+| `user.created` | A user account is created by registration, an admin, SCIM or a first SSO login | `user_id`, `username`, `source` (`register`, `admin`, `scim`, `sso`) |
+| `auth.sso_login` | A user signs in through SSO | `user_id`, `username`, `provider` |
+| `certificate.expiring` | A TLS certificate is within the expiry warning window (checked daily) | `role`, `subject`, `not_after`, `days_remaining` |
+| `alert.fired` | An alert rule starts firing | `rule_id`, `rule_name`, `severity`, `message` |
+| `alert.resolved` | A firing alert rule clears | `rule_id`, `rule_name`, `severity` |
+| `webhook.test` | You click **Test** on a webhook, or call `POST /api/webhooks/<id>/test` | `message` |
+
+Node state events come from the healer on the node that observes the peer, so a hub reports its remotes, and a remote reports its hub. The first state seen after start-up is not reported, only changes.
+
+These audit actions fire `audit.critical`: `MFA_DISABLED`, `PASSWORD_RESET`, `RECOVERY_CODES_REGENERATED`, `RECOVERY_SHARES_GENERATED`, `RECOVERY_STARTED` / `_COMPLETED` / `_FAILED`, `RECOVERY_REISSUE_STARTED` / `_COMPLETED` / `_FAILED`, `ROLE_CREATED` / `_UPDATED` / `_DELETED`, `USER_DELETED`, `API_KEY_CREATED`, `SECRET_DELETED` and `GITOPS_SYNC_UNAUTHORIZED`.
 
 ### Payload format
 
@@ -584,7 +735,7 @@ Scutum can POST a signed JSON payload to any HTTP endpoint when key mesh events 
 {
   "type": "node.enrolled",
   "timestamp": "2026-05-29T12:00:00Z",
-  "payload": { "node_id": "...", "name": "edge-london" }
+  "payload": { "node_id": "...", "node_name": "edge-london", "node_type": "remote", "address": "203.0.113.7:8081" }
 }
 ```
 
@@ -722,13 +873,20 @@ All endpoints are served under `/api/`. Requests to authenticated routes require
 | `POST` | `/auth/login` | — | Obtain a JWT session token |
 | `GET` | `/auth/me` | ✓ | Current user profile |
 | `GET` | `/nodes` | ✓ | List registered mesh nodes |
+| `GET` | `/ansible/inventory` | ✓ (API key) | Ansible dynamic inventory (`nodes:read`) |
+| `GET` | `/ansible/inventory.py` | ✓ | Ansible dynamic-inventory script |
 | `POST` | `/nodes` | ✓ admin | Enroll a new node |
+| `POST` | `/nodes/join-tokens` | ✓ admin | Create a one-time join token for a new Remote |
+| `POST` | `/nodes/join` | token | Redeem a join token (called by the Remote's setup wizard) |
 | `POST` | `/network/peer` | ✓ | Add a WireGuard peer to the mesh |
 | `GET` | `/network/status` | ✓ | WireGuard interface and peer status |
 | `GET` | `/network/mesh-summary` | ✓ | Topology summary for the UI graph |
+| `GET` | `/docker/engine` | ✓ | Container engine (Docker or Podman), its version and the negotiated API version |
 | `GET` | `/docker/containers` | ✓ | List containers on the target node |
 | `POST` | `/docker/deploy` | ✓ | Deploy a container image |
-| `POST` | `/docker/deploy-compose` | ✓ | Deploy a Compose stack |
+| `POST` | `/docker/deploy-compose` | ✓ | Deploy a Compose stack (YAML to one node, or JSON with a placement policy) |
+| `POST` | `/docker/placement/dry-run` | ✓ | Evaluate a placement policy without deploying |
+| `GET` | `/docker/placement/history` | ✓ | Placement decisions per workload |
 | `GET` | `/docker/containers/{id}/terminal` | ✓ | Open a WebSocket terminal into a container |
 | `GET` | `/kubernetes/summary` | ✓ | Cluster resource summary |
 | `GET` | `/kubernetes/pods` | ✓ | List pods across all namespaces |
@@ -755,22 +913,22 @@ Scutum is designed to be a sustainable project. It is **free for personal use, a
 
 ## 🛡️ Supply Chain Security (CRA Compliance)
 
-In accordance with the **EU Cyber Resilience Act (CRA)**, Scutum provides full transparency into its software supply chain. Every release includes a cryptographically verifiable **Software Bill of Materials (SBOM)** to ensure components are auditable and secure.
+In accordance with the **EU Cyber Resilience Act (CRA)**, Scutum provides full transparency into its software supply chain. Every release image carries a **Software Bill of Materials (SBOM)** and a Sigstore-backed **build-provenance attestation** (`gh attestation verify oci://ghcr.io/sovforge/scutum:latest --repo Sovforge/Scutum`).
 
 ### SBOM Validation
 You can extract and audit the components within the Scutum image using Syft:
 
 ```bash
 # Generate a human-readable list of dependencies
-syft ghcr.io/Sovforge/scutum:latest
+syft ghcr.io/sovforge/scutum:latest
 
 # Export SBOM in CycloneDX format for compliance tools
-syft ghcr.io/Sovforge/scutum:latest -o cyclonedx-json > scutum-sbom.json
+syft ghcr.io/sovforge/scutum:latest -o cyclonedx-json > scutum-sbom.json
 ```
 
-Official images are also scanned for vulnerabilities. You can perform a local scan using `grype`:
+Official images are scanned for vulnerabilities with grype: on every release, where a critical vulnerability with an available fix blocks the release, and again every week against `latest`. Findings are published in the repository's **Security** tab. You can run the same scan locally:
 ```bash
-grype ghcr.io/Sovforge/scutum:latest
+grype ghcr.io/sovforge/scutum:latest
 ```
 
 ---

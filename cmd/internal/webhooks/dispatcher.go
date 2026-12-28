@@ -22,7 +22,44 @@ const (
 	EventAuditCritical = "audit.critical"
 	EventUserCreated   = "user.created"
 	EventSSOLogin      = "auth.sso_login"
+	EventCertExpiring  = "certificate.expiring"
+	EventAlertFired    = "alert.fired"
+	EventAlertResolved = "alert.resolved"
+	EventWebhookTest   = "webhook.test"
 )
+
+// Sender is anything that can queue a webhook event. *Dispatcher implements it.
+type Sender interface {
+	Send(e Event)
+}
+
+// criticalAuditActions are the audit actions that also fire audit.critical:
+// changes to credentials, privileges, MFA, master-key recovery and secrets,
+// plus rejected GitOps webhook calls.
+var criticalAuditActions = map[string]bool{
+	"MFA_DISABLED":               true,
+	"PASSWORD_RESET":             true,
+	"RECOVERY_CODES_REGENERATED": true,
+	"RECOVERY_SHARES_GENERATED":  true,
+	"RECOVERY_STARTED":           true,
+	"RECOVERY_COMPLETED":         true,
+	"RECOVERY_FAILED":            true,
+	"RECOVERY_REISSUE_STARTED":   true,
+	"RECOVERY_REISSUE_COMPLETED": true,
+	"RECOVERY_REISSUE_FAILED":    true,
+	"ROLE_CREATED":               true,
+	"ROLE_UPDATED":               true,
+	"ROLE_DELETED":               true,
+	"USER_DELETED":               true,
+	"API_KEY_CREATED":            true,
+	"SECRET_DELETED":             true,
+	"GITOPS_SYNC_UNAUTHORIZED":   true,
+}
+
+// IsCriticalAuditAction reports whether an audit action should fire audit.critical.
+func IsCriticalAuditAction(action string) bool {
+	return criticalAuditActions[action]
+}
 
 type Event struct {
 	Type      string         `json:"type"`

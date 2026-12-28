@@ -128,7 +128,9 @@ func SetupInterface(cfg InterfaceConfig) (*SetupResult, error) {
 	publicKey, _ := runner.Output("wg", "show", name, "public-key")
 
 	return &SetupResult{
-		PublicKey:  string(publicKey),
+		// `wg show` ends its output with a newline; keys are stored and
+		// passed to `wg set` as-is, so it must not be part of the key.
+		PublicKey:  strings.TrimSpace(string(publicKey)),
 		Address:    cfg.Address,
 		ListenPort: cfg.Port,
 	}, nil
@@ -153,9 +155,16 @@ func UpdatePeerEndpoint(ifaceName, publicKey, endpoint string) error {
 	return nil
 }
 
+// AddPeer adds or updates a peer. endpoint may be empty for a peer that dials
+// in, such as a Remote behind NAT; WireGuard learns it from the first handshake.
 func AddPeer(ifaceName string, publicKey string, endpoint string, allowedIPs string, keepalive int) error {
 	runner := DefaultCommandRunner
-	args := []string{"set", ifaceName, "peer", publicKey, "endpoint", endpoint, "allowed-ips", allowedIPs}
+	publicKey = strings.TrimSpace(publicKey)
+	args := []string{"set", ifaceName, "peer", publicKey}
+	if endpoint != "" {
+		args = append(args, "endpoint", endpoint)
+	}
+	args = append(args, "allowed-ips", allowedIPs)
 	if keepalive > 0 {
 		args = append(args, "persistent-keepalive", fmt.Sprint(keepalive))
 	}
@@ -202,6 +211,24 @@ func GetPeerEndpoint(ifaceName, publicKey string) (string, error) {
 		return fields[1], nil
 	}
 	return "", fmt.Errorf("peer not found in wg show endpoints")
+}
+
+// GetPeerEndpoints returns the current endpoint of every peer on the interface
+// that has one, keyed by public key.
+func GetPeerEndpoints(ifaceName string) (map[string]string, error) {
+	out, err := DefaultCommandRunner.Output("wg", "show", ifaceName, "endpoints")
+	if err != nil {
+		return nil, fmt.Errorf("wg show endpoints: %w", err)
+	}
+	endpoints := make(map[string]string)
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[1] == "(none)" {
+			continue
+		}
+		endpoints[fields[0]] = fields[1]
+	}
+	return endpoints, nil
 }
 
 func DeleteInterface(name string) error {

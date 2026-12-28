@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"scutum/cmd/internal/utils"
 )
 
 // HubMeshIP extracts the host address from a WireGuard AllowedIPs value when
@@ -82,6 +84,7 @@ func CallRegisterEndpoint(ctx context.Context, hubAPIBase, pubKey string, listen
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Scutum-Hub-Sig", sig)
 	req.Header.Set("X-Scutum-Hub-Ts", ts)
+	utils.InjectTraceContext(ctx, req.Header)
 
 	resp, err := (&http.Client{
 		Timeout:   10 * time.Second,

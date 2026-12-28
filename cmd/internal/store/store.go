@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"scutum/cmd/internal/kms"
 )
 
@@ -30,6 +32,10 @@ type Config struct {
 	//   Postgres: "host=localhost port=5432 user=orc password=secret dbname=orc sslmode=disable"
 	//   MySQL:    "orc:secret@tcp(localhost:3306)/orc?parseTime=true"
 	DSN string
+
+	// EncryptionKey, SQLite only, opens the database file encrypted at rest.
+	// DSN must then be a plain file path. See LoadOrCreateDBKey.
+	EncryptionKey []byte
 }
 
 // newDriver returns the Driver implementation for the given DriverType.
@@ -72,6 +78,13 @@ func New(ctx context.Context, dsnOrConfig interface{}, kmsProvider kms.Provider)
 	drv, err := newDriver(cfg.Driver)
 	if err != nil {
 		return nil, err
+	}
+	if len(cfg.EncryptionKey) > 0 {
+		sd, ok := drv.(*SQLiteDriver)
+		if !ok {
+			return nil, fmt.Errorf("database encryption is only supported for SQLite")
+		}
+		sd.Key = cfg.EncryptionKey
 	}
 
 	db, err := drv.Open(cfg.DSN)
@@ -207,6 +220,31 @@ func (s *Store) AssignRole(ctx context.Context, userID, roleID string) error {
 type PluginRecord struct {
 	Name string
 	Path string
+}
+
+// SavePlugin records a loaded plugin so it is loaded again on startup,
+// replacing any earlier record with the same name.
+func (s *Store) SavePlugin(ctx context.Context, name, path string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM plugins WHERE name = %s`, s.ph(1)), name); err != nil {
+		return err
+	}
+	q := fmt.Sprintf(`INSERT INTO plugins (id, name, path, enabled, loaded_at) VALUES (%s, %s, %s, 1, CURRENT_TIMESTAMP)`,
+		s.ph(1), s.ph(2), s.ph(3))
+	if _, err := tx.ExecContext(ctx, q, uuid.New().String(), name, path); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DeletePlugin removes a plugin's record so it isn't loaded on startup.
+func (s *Store) DeletePlugin(ctx context.Context, name string) error {
+	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`DELETE FROM plugins WHERE name = %s`, s.ph(1)), name)
+	return err
 }
 
 func (s *Store) ListEnabledPlugins(ctx context.Context) ([]PluginRecord, error) {

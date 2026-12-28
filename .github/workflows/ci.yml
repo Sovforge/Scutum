@@ -1,8 +1,12 @@
 name: CI
 
 on:
+  # PRs into develop, and the develop → main release PR, so a release is
+  # checked before it is merged. workflow_dispatch allows re-running CI on
+  # any branch by hand (Actions → CI → Run workflow).
   pull_request:
-    branches: [develop]
+    branches: [develop, main]
+  workflow_dispatch:
 
 jobs:
   test:

@@ -19,6 +19,7 @@ import (
 
 	"scutum/cmd/internal/auth"
 	"scutum/cmd/internal/store"
+	"scutum/cmd/internal/webhooks"
 )
 
 type ssoStore interface {
@@ -149,6 +150,9 @@ func (h *SSOHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to issue token", http.StatusInternalServerError)
 		return
 	}
+	emitWebhook(webhooks.EventSSOLogin, map[string]any{
+		"user_id": userID, "username": username, "provider": provider,
+	})
 
 	// /login is where the hash gets consumed (see Login.tsx's sso-token
 	// handling) — not "/", which is a public marketing page in this
@@ -186,6 +190,7 @@ func (h *SSOHandler) resolveUser(ctx context.Context, provider, subject, email, 
 	if err = h.store.CreateUserWithEmail(ctx, userID, username, email); err != nil {
 		return
 	}
+	emitUserCreated(userID, username, "sso")
 	err = h.store.UpsertSSOIdentity(ctx, uuid.New().String(), userID, provider, subject, email)
 	return
 }

@@ -112,6 +112,7 @@ func (h *UserHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	audit("USER_CREATED", r, "target_user_id", id, "target_username", req.Username)
+	emitUserCreated(id, req.Username, "admin")
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)

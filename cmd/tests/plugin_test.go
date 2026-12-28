@@ -33,7 +33,7 @@ func TestRuntimeOperations(t *testing.T) {
 			t.Fatalf("NewRuntime failed: %v", err)
 		}
 		defer rt.Close(ctx)
-		rr := plugin.NewRouteRegistrar(mux, rt)
+		rr := plugin.NewRouteRegistrar(mux, rt, nil)
 
 		tmpDir := t.TempDir()
 		invalidPath := filepath.Join(tmpDir, "invalid.wasm")
@@ -70,7 +70,7 @@ func TestRouteRegistrar(t *testing.T) {
 	}
 	defer rt.Close(ctx)
 
-	rr := plugin.NewRouteRegistrar(mux, rt)
+	rr := plugin.NewRouteRegistrar(mux, rt, nil)
 
 	t.Run("add route for non-existent plugin", func(t *testing.T) {
 		rr.AddRoute("non-existent", "GET", "/test", "handler")

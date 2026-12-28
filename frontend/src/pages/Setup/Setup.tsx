@@ -9,10 +9,10 @@ import Select from '../../components/ui/Select/Select'
 import Callout from '../../components/ui/Callout/Callout'
 import Checkbox from '../../components/ui/Checkbox/Checkbox'
 import { useToast } from '../../components/ui/Toast/ToastProvider'
-import { ApiError, getSetupStatus, runSetup, type SetupRequest, type SetupResponse } from '../../lib/api'
+import { ApiError, decodeJoinToken, getSetupStatus, runSetup, type SetupRequest, type SetupResponse } from '../../lib/api'
 import styles from './Setup.module.css'
 
-type InstallType = 'hub' | 'remote' | 'combined'
+type InstallType = 'hub' | 'remote'
 type KmsProvider = 'local' | 'vault' | 'aws' | 'gcp' | 'azure'
 
 const HUB_FLOW = [
@@ -32,7 +32,6 @@ const REMOTE_FLOW = [
 const INSTALL_TYPE_OPTIONS = [
   { value: 'hub', label: 'Hub — accepts inbound peers, must have a public IP/port' },
   { value: 'remote', label: 'Remote — connects outbound to a hub, no public IP needed' },
-  { value: 'combined', label: 'Combined — acts as a hub and can connect upstream to another hub' },
 ] as const
 
 const KMS_PROVIDER_OPTIONS = [
@@ -80,7 +79,33 @@ function Setup() {
   const [hubAllowedIPs, setHubAllowedIPs] = useState('')
   const [hubHMACKey, setHubHMACKey] = useState('')
   const [hubAPIAddress, setHubAPIAddress] = useState('')
+  const [joinToken, setJoinToken] = useState('')
+  const [joinTokenNote, setJoinTokenNote] = useState('')
   const [meshError, setMeshError] = useState('')
+
+  // A pasted join token prefills every hub field; the backend also redeems it
+  // to enroll this node, so the hub admin doesn't have to.
+  function onJoinTokenChange(value: string) {
+    setJoinToken(value)
+    setJoinTokenNote('')
+    if (!value.trim()) return
+    const t = decodeJoinToken(value)
+    if (!t) {
+      setJoinTokenNote('This is not a valid join token.')
+      return
+    }
+    if (t.exp * 1000 < Date.now()) {
+      setJoinTokenNote('This join token has expired. Create a new one on the hub.')
+      return
+    }
+    setAddress(t.address)
+    setHubEndpoint(t.wg_endpoint)
+    setHubPublicKey(t.wg_public_key)
+    setHubAllowedIPs(t.allowed_ips)
+    setHubAPIAddress(t.hub_api_address)
+    setHubHMACKey(t.hub_hmac_key)
+    setJoinTokenNote(`Joining the hub at ${t.api} as ${t.address}.`)
+  }
 
   function onInstallTypeChange(type: InstallType) {
     setInstallType(type)
@@ -107,7 +132,7 @@ function Setup() {
       return
     }
     if (installType !== 'remote' && !listenPort) {
-      setMeshError('Listen port is required for hub and combined installs.')
+      setMeshError('Listen port is required for hub installs.')
       return
     }
     if (installType === 'remote') {
@@ -249,6 +274,7 @@ function Setup() {
         hub_hmac_key: installType !== 'hub' && hubHMACKey ? hubHMACKey : undefined,
         hub_api_address: installType !== 'hub' && hubAPIAddress ? hubAPIAddress : undefined,
       },
+      join_token: installType === 'remote' && joinToken.trim() ? joinToken.trim() : undefined,
       admin: { username, password },
       recovery: kmsProvider === 'local' ? { n_shares: nShares, threshold } : undefined,
     }
@@ -291,7 +317,15 @@ function Setup() {
       }
       applySuccess(res)
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Setup failed. Please try again.')
+      if (e instanceof ApiError) {
+        setError(e.message)
+      } else if (e instanceof TypeError) {
+        // fetch rejects with a TypeError when the connection fails or drops,
+        // so the server's reason never arrived.
+        setError('Lost the connection to the server during setup, so it could not report what went wrong. Check the server logs, then try again.')
+      } else {
+        setError('Setup failed. Please try again.')
+      }
     } finally {
       setSubmitting(false)
       setRestarting(false)
@@ -367,8 +401,8 @@ function Setup() {
           <h2 className={styles.stepHeading}>Welcome to Scutum</h2>
           <p className={styles.stepDesc}>
             This wizard configures your Scutum control node. It runs once. Scutum forms a fully
-            encrypted P2P mesh across your infrastructure — no SaaS control plane, no relays, no
-            telemetry.
+            encrypted P2P mesh across your infrastructure — no SaaS control plane, no third-party
+            relays, no telemetry.
           </p>
           <Callout variant="info">
             Scutum uses <strong>manual peer enrollment only</strong> — nodes are never
@@ -416,28 +450,30 @@ function Setup() {
 
           {installType !== 'hub' && (
             <>
-              {installType === 'combined' && (
-                <Callout variant="info">
-                  For combined mode, upstream hub connection is <strong>optional</strong>. Leave
-                  blank to run as a standalone hub.
-                </Callout>
-              )}
               <TextField
-                label={`Hub endpoint (host:port${installType === 'combined' ? ' — optional' : ''})`}
+                label="Join token (from the hub's Nodes → Enroll peer)"
+                id="joinToken"
+                value={joinToken}
+                onChange={(e) => onJoinTokenChange(e.target.value)}
+                placeholder="scutum-join-v1.…"
+                hint={joinTokenNote || 'Paste a join token to fill in everything below and enroll this node automatically.'}
+              />
+              <TextField
+                label="Hub endpoint (host:port)"
                 id="hubEndpoint"
                 value={hubEndpoint}
                 onChange={(e) => setHubEndpoint(e.target.value)}
                 placeholder="1.2.3.4:51820"
               />
               <TextField
-                label={`Hub public key${installType === 'combined' ? ' (optional)' : ''}`}
+                label="Hub public key"
                 id="hubPublicKey"
                 value={hubPublicKey}
                 onChange={(e) => setHubPublicKey(e.target.value)}
                 placeholder="Base64-encoded WireGuard public key"
               />
               <TextField
-                label={`Hub allowed IPs${installType === 'combined' ? ' (optional)' : ''}`}
+                label="Hub allowed IPs"
                 id="hubAllowedIPs"
                 value={hubAllowedIPs}
                 onChange={(e) => setHubAllowedIPs(e.target.value)}
@@ -779,7 +815,14 @@ function Setup() {
             )}
           </div>
 
-          {isRemote ? (
+          {isRemote && result?.join ? (
+            <Callout variant={result.join.status === 'approved' ? 'success' : 'info'}>
+              This node is running as a <strong>remote peer</strong> and has joined the hub.{' '}
+              {result.join.status === 'approved'
+                ? 'It will appear on the hub\'s Nodes page once its tunnel is up.'
+                : 'The hub requires approval: an admin needs to approve it on the hub\'s Nodes page before it can connect.'}
+            </Callout>
+          ) : isRemote ? (
             <Callout variant="info">
               This node is running as a <strong>remote peer</strong>. There is no local account to
               sign in to. Visit your <strong>hub's UI</strong> and enroll this node using the

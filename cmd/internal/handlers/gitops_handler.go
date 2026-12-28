@@ -444,12 +444,18 @@ func (h *GitOpsHandler) apply(ctx context.Context, source store.GitOpsSource, ma
 		if source.ManifestType == "kubernetes" {
 			return h.k8sCtrl.applyYAMLLocally(ctx, manifest)
 		}
-		return h.dockerCtrl.applyComposeLocally(ctx, manifest)
+		return h.dockerCtrl.applyComposeLocally(ctx, manifest, "")
 	}
 
 	node, err := h.store.GetNode(ctx, source.TargetNodeID)
 	if err != nil {
 		return "", fmt.Errorf("target node: %w", err)
+	}
+	if targetsSelf(ctx, node) {
+		if source.ManifestType == "kubernetes" {
+			return h.k8sCtrl.applyYAMLLocally(ctx, manifest)
+		}
+		return h.dockerCtrl.applyComposeLocally(ctx, manifest, "")
 	}
 	path := "/api/docker/deploy-compose"
 	if source.ManifestType == "kubernetes" {
@@ -473,7 +479,7 @@ func relayApplyToNode(ctx context.Context, node store.NodeRecord, path string, b
 		req.Header.Set("X-Scutum-Hub-Sig", sig)
 	}
 	client := &http.Client{Timeout: 2 * time.Minute, Transport: &http.Transport{TLSClientConfig: proxyTLSConfig}}
-	resp, err := client.Do(req)
+	resp, err := doTracedHubRequest(client, req, node.ID)
 	if err != nil {
 		return "", err
 	}

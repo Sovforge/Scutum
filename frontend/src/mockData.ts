@@ -17,7 +17,7 @@ const RAW_NODES: (Omit<MeshNode, 'lat' | 'lng'> & { address: string })[] = [
   { id: 'hub-fra1', name: 'hub-fra1', role: 'hub', address: '10.100.0.1/24', status: 'healthy' },
   { id: 'edge-london', name: 'edge-london', role: 'remote', address: '10.100.0.4/24', status: 'healthy' },
   { id: 'edge-nyc', name: 'edge-nyc', role: 'remote', address: '10.100.0.7/24', status: 'degraded' },
-  { id: 'build-runner', name: 'build-runner', role: 'combined', address: '10.100.0.9/24', status: 'healthy' },
+  { id: 'build-runner', name: 'build-runner', role: 'remote', address: '10.100.0.9/24', status: 'healthy' },
   { id: 'edge-singapore', name: 'edge-singapore', role: 'remote', address: '10.100.0.14/24', status: 'healthy' },
   { id: 'edge-sydney', name: 'edge-sydney', role: 'remote', address: '10.100.0.18/24', status: 'healthy' },
 ]

@@ -13,11 +13,12 @@ import (
 type SyncHandler struct {
 	db        *store.Store
 	pusher    *sync.Pusher
+	mesh      *MeshPusher
 	tlsConfig *tls.Config
 }
 
-func NewSyncHandler(db *store.Store, pusher *sync.Pusher, tlsConfig *tls.Config) *SyncHandler {
-	return &SyncHandler{db: db, pusher: pusher, tlsConfig: tlsConfig}
+func NewSyncHandler(db *store.Store, pusher *sync.Pusher, mesh *MeshPusher, tlsConfig *tls.Config) *SyncHandler {
+	return &SyncHandler{db: db, pusher: pusher, mesh: mesh, tlsConfig: tlsConfig}
 }
 
 type RegisterEdgeRequest struct {
@@ -51,65 +52,28 @@ func (h *SyncHandler) HandleRegisterEdge(w http.ResponseWriter, r *http.Request)
 	json.NewEncoder(w).Encode(map[string]string{"status": "registered"})
 }
 
+// HandlePush re-sends the direct-peer list to every edge right away.
 func (h *SyncHandler) HandlePush(w http.ResponseWriter, r *http.Request) {
 	base := NewBaseHandler(nil)
 	base.Audit("SYNC_PUSH", r)
 
-	ctx := r.Context()
-
-	peers, err := h.db.ListWGPeers(ctx)
+	if h.mesh == nil {
+		http.Error(w, "mesh push unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	success, failed, err := h.mesh.PushNow(r.Context())
 	if err != nil {
 		base.Audit("SYNC_PUSH_FAILED", r, "error", err.Error())
-		http.Error(w, "failed to list peers", http.StatusInternalServerError)
+		http.Error(w, "push failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	plugins, err := h.db.ListEnabledPlugins(ctx)
-	if err != nil {
-		http.Error(w, "failed to list plugins", http.StatusInternalServerError)
-		return
-	}
+	base.Audit("SYNC_PUSH_COMPLETED", r, "success", success, "failed", failed)
 
-	peerEntries := make([]sync.PeerEntry, len(peers))
-	for i, p := range peers {
-		peerEntries[i] = sync.PeerEntry{
-			PublicKey:  p.NodeID,
-			Endpoint:   p.Endpoint,
-			AllowedIPs: p.AllowedIPs,
-		}
-	}
-
-	pluginNames := make([]string, len(plugins))
-	for i, p := range plugins {
-		pluginNames[i] = p.Name
-	}
-
-	payload := sync.SyncPayload{
-		Version:  sync.NewVersion(),
-		Peers:   peerEntries,
-		Plugins: pluginNames,
-	}
-
-	results := h.pusher.Push(ctx, payload)
-
-	successCount := 0
-	failedCount := 0
-	for _, result := range results {
-		if result.Err != nil {
-			failedCount++
-		} else {
-			successCount++
-		}
-	}
-
-	base.Audit("SYNC_PUSH_COMPLETED", r,
-		"success", successCount,
-		"failed", failedCount)
-
-	w.WriteHeader(http.StatusOK)
+	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]int{
-		"success": successCount,
-		"failed":  failedCount,
-		"total":   len(results),
+		"success": success,
+		"failed":  failed,
+		"total":   success + failed,
 	})
 }

@@ -288,6 +288,13 @@ func (h *NetworkPolicyHandler) HandleApplyLocal(w http.ResponseWriter, r *http.R
 
 // ── Resolution + reconciliation ─────────────────────────────────────────
 
+// meshPolicyChanged is called whenever policies are reconciled. The hub sets
+// it to MeshPusher.Trigger.
+var meshPolicyChanged func()
+
+// SetMeshPolicyHook sets the function Reconcile calls when policies change.
+func SetMeshPolicyHook(fn func()) { meshPolicyChanged = fn }
+
 // policyResolver implements netpolicy.Resolver against the store.
 type policyResolver struct{ store networkPolicyStore }
 
@@ -334,6 +341,11 @@ func (pr *policyResolver) ResolveTarget(ctx context.Context, targetType, targetI
 // logged/audited, never returned as a hard failure to an API caller (this
 // always runs in its own goroutine).
 func Reconcile(ctx context.Context, st networkPolicyStore, iface string) {
+	// Direct edge-to-edge peers bypass the hub, where policies are enforced,
+	// so re-evaluate them first.
+	if meshPolicyChanged != nil {
+		meshPolicyChanged()
+	}
 	if !netpolicy.IsAvailable() {
 		return
 	}
@@ -395,7 +407,7 @@ func pushPolicyToNode(ctx context.Context, node store.NodeRecord, body []byte) e
 		req.Header.Set("X-Scutum-Hub-Sig", sig)
 	}
 	client := &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{TLSClientConfig: proxyTLSConfig}}
-	resp, err := client.Do(req)
+	resp, err := doTracedHubRequest(client, req, node.ID)
 	if err != nil {
 		return err
 	}

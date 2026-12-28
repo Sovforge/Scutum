@@ -287,8 +287,8 @@ components:
       properties:
         install_type:
           type: string
-          enum: [hub, remote, combined]
-          example: combined
+          enum: [hub, remote]
+          example: hub
         kms:
           $ref: '#/components/schemas/KMSConfig'
         wireguard:

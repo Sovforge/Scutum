@@ -154,15 +154,24 @@ func appendLog(e LogEntry) {
 	}
 }
 
+// auditHook, if set, is called with every audit entry after it is recorded.
+var auditHook func(AuditEntry)
+
+// SetAuditHook registers a callback for every recorded audit entry. It must not block.
+func SetAuditHook(fn func(AuditEntry)) { auditHook = fn }
+
 func AppendAudit(e AuditEntry) {
 	auditRingMu.Lock()
-	defer auditRingMu.Unlock()
 	if len(auditRing) >= auditRingSize {
 		auditRing = auditRing[1:]
 	}
 	auditRing = append(auditRing, e)
 	if globalSink != nil {
 		globalSink.PersistAudit(e)
+	}
+	auditRingMu.Unlock()
+	if auditHook != nil {
+		auditHook(e)
 	}
 }
 

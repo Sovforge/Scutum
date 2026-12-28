@@ -31,9 +31,35 @@ var publicRoutes = map[string]bool{
 // hubHMACKey is set once at startup via SetHubHMACKey.
 var hubHMACKey []byte
 
-// SetHubHMACKey registers the shared HMAC key used to verify hub-proxied requests.
+// SetHubHMACKey registers the hub's HMAC key, which a Remote uses to verify
+// requests its hub signs: such requests act as a synthetic admin. Only
+// Remotes set it. A hub must never set its own key here: every Remote holds
+// that key, so it would let any Remote act as admin on the hub.
 func SetHubHMACKey(key []byte) {
 	hubHMACKey = key
+}
+
+// VerifyRequestSignature reports whether r carries a fresh (5 minute)
+// X-Scutum-Hub-Sig / X-Scutum-Hub-Ts signature made with key.
+func VerifyRequestSignature(r *http.Request, key []byte) bool {
+	sig := r.Header.Get("X-Scutum-Hub-Sig")
+	if sig == "" || len(key) == 0 {
+		return false
+	}
+	tsStr := r.Header.Get("X-Scutum-Hub-Ts")
+	ts, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil {
+		return false
+	}
+	if math.Abs(float64(time.Now().Unix()-ts)) > 300 { // reject requests older than 5 minutes
+		return false
+	}
+	// Reconstruct the full path as signed (before StripPrefix stripped /api).
+	path := "/api" + r.URL.RequestURI()
+	mac := hmac.New(sha256.New, key)
+	fmt.Fprintf(mac, "%s\n%s\n%s\n", tsStr, r.Method, path)
+	expected := hex.EncodeToString(mac.Sum(nil))
+	return hmac.Equal([]byte(sig), []byte(expected))
 }
 
 func Middleware(store Store, jwtSecret []byte) func(http.Handler) http.Handler {
@@ -129,24 +155,8 @@ func resolve(r *http.Request, store Store, jwtSecret []byte) (Claims, error) {
 // verifyHubRequest validates the X-Scutum-Hub-Sig header and returns synthetic
 // admin claims so the proxied request passes all downstream permission checks.
 func verifyHubRequest(r *http.Request, sig string) (Claims, error) {
-	tsStr := r.Header.Get("X-Scutum-Hub-Ts")
-	ts, err := strconv.ParseInt(tsStr, 10, 64)
-	if err != nil {
+	if !VerifyRequestSignature(r, hubHMACKey) {
 		return Claims{}, ErrInvalidToken
 	}
-	age := math.Abs(float64(time.Now().Unix() - ts))
-	if age > 300 { // reject requests older than 5 minutes
-		return Claims{}, ErrInvalidToken
-	}
-
-	// Reconstruct the full path as signed by the hub (before StripPrefix stripped /api).
-	path := "/api" + r.URL.RequestURI()
-	mac := hmac.New(sha256.New, hubHMACKey)
-	fmt.Fprintf(mac, "%s\n%s\n%s\n", tsStr, r.Method, path)
-	expected := hex.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(sig), []byte(expected)) {
-		return Claims{}, ErrInvalidToken
-	}
-
 	return Claims{UserID: "hub", Username: "hub"}, nil
 }

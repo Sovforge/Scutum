@@ -62,8 +62,7 @@ spec:
                   default: "remote"
                   enum:
                     - remote
-                    - combined
-                  description: "Install type: remote or combined."
+                  description: "Install type. Only remote is supported."
                 image:
                   type: string
                   default: "ghcr.io/sovforge/scutum:latest"

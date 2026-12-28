@@ -18,7 +18,10 @@ import styles from '../Settings.module.css'
 // events emitted by the Go handlers. There's no delivery-status/retry
 // history in the real API — "Test" just fires once and reports success or
 // failure via toast, matching the real endpoint's behavior exactly.
-const EVENTS = ['node.enrolled', 'node.offline', 'node.online', 'healer.service_restart', 'audit.critical', 'user.created', 'auth.sso_login']
+const EVENTS = [
+  'node.enrolled', 'node.offline', 'node.online', 'healer.service_restart', 'audit.critical',
+  'user.created', 'auth.sso_login', 'certificate.expiring', 'alert.fired', 'alert.resolved',
+]
 
 function WebhooksTab() {
   const toast = useToast()

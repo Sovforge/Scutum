@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -9,11 +10,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"bytes"
 	"sync"
 	"time"
 
 	"scutum/cmd/internal/metrics"
+	"scutum/cmd/internal/utils"
 )
 
 // ---------------------------------------------------------------------------
@@ -37,9 +38,9 @@ type PeerEntry struct {
 	AllowedIPs string `json:"allowed_ips"`
 }
 
-// sign computes an HMAC-SHA256 over the payload fields (excluding Signature)
+// Sign computes an HMAC-SHA256 over the payload fields (excluding Signature)
 // and sets p.Signature. key is the pre-shared edge token.
-func (p *SyncPayload) sign(key []byte) error {
+func (p *SyncPayload) Sign(key []byte) error {
 	p.Signature = nil
 	body, err := json.Marshal(p)
 	if err != nil {
@@ -176,7 +177,7 @@ func (p *Pusher) Push(ctx context.Context, payload SyncPayload) []PushResult {
 	if payload.IssuedAt.IsZero() {
 		payload.IssuedAt = time.Now().UTC()
 	}
-	if err := payload.sign(p.cfg.HMACKey); err != nil {
+	if err := payload.Sign(p.cfg.HMACKey); err != nil {
 		return []PushResult{{Err: fmt.Errorf("sign payload: %w", err)}}
 	}
 
@@ -280,6 +281,7 @@ func (s *HTTPEdgeSink) Send(ctx context.Context, p SyncPayload) error {
 	if s.token != "" {
 		req.Header.Set("Authorization", "Bearer "+s.token)
 	}
+	utils.InjectTraceContext(ctx, req.Header)
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return err
@@ -294,6 +296,11 @@ func (s *HTTPEdgeSink) Send(ctx context.Context, p SyncPayload) error {
 // ---------------------------------------------------------------------------
 // Edge-side: apply a received payload
 // ---------------------------------------------------------------------------
+
+// MaxPayloadAge is how old a payload's IssuedAt may be before EdgeApplier
+// rejects it. The version check alone does not stop a replay right after an
+// edge restarts, because the last seen version is not persisted.
+const MaxPayloadAge = 5 * time.Minute
 
 // EdgeApplier holds the last accepted version and applies incoming payloads.
 type EdgeApplier struct {
@@ -315,6 +322,9 @@ func NewEdgeApplier(hmacKey []byte, applyFn func(ctx context.Context, p SyncPayl
 func (a *EdgeApplier) Apply(ctx context.Context, p SyncPayload) error {
 	if err := p.Verify(a.hmacKey); err != nil {
 		return fmt.Errorf("payload rejected: %w", err)
+	}
+	if age := time.Since(p.IssuedAt); age > MaxPayloadAge || age < -MaxPayloadAge {
+		return fmt.Errorf("payload rejected: issued_at %s is outside the allowed window", p.IssuedAt.Format(time.RFC3339))
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

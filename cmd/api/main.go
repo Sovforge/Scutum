@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -31,6 +30,7 @@ import (
 	"scutum/cmd/internal/auth"
 	"scutum/cmd/internal/certs"
 	"scutum/cmd/internal/handlers"
+	"scutum/cmd/internal/jointoken"
 	"scutum/cmd/internal/kms"
 	"scutum/cmd/internal/metrics"
 	plugin "scutum/cmd/internal/plugins"
@@ -80,7 +80,22 @@ func main() {
 	// --- Store ---
 	var dbConfig interface{}
 	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL != "" {
+	dbKeyPath := filepath.Join(secretsDir, store.DBKeyFile)
+	sqliteConfig := func(path string) interface{} {
+		key, err := sqliteEncryptionKey(ctx, kmsProvider, path, dbKeyPath)
+		if err != nil {
+			logger.Fatal("database encryption failed", "error", err)
+		}
+		return store.Config{Driver: store.DriverSQLite, DSN: path, EncryptionKey: key}
+	}
+	if dbURL != "" && !strings.HasPrefix(dbURL, "file:") && !strings.Contains(dbURL, "://") {
+		// Plain SQLite path: eligible for encryption.
+		dbConfig = sqliteConfig(dbURL)
+		logger.Info("using sqlite store", "path", dbURL)
+	} else if dbURL != "" {
+		if os.Getenv("DB_ENCRYPTION") == "true" {
+			logger.Warn("DB_ENCRYPTION only applies to a SQLite file path in DATA_DIR or DATABASE_URL; ignoring it")
+		}
 		if strings.HasPrefix(dbURL, "postgres://") || strings.HasPrefix(dbURL, "postgresql://") {
 			dbConfig = store.Config{
 				Driver: store.DriverPostgres,
@@ -99,7 +114,7 @@ func main() {
 		}
 	} else {
 		dbPath := filepath.Join(dataDir, "scutum.db")
-		dbConfig = dbPath
+		dbConfig = sqliteConfig(dbPath)
 		logger.Info("using sqlite store", "path", dbPath)
 	}
 
@@ -113,6 +128,18 @@ func main() {
 	// --- Seed ---
 	if err := db.Seed(ctx); err != nil {
 		logger.Fatal("seed failed", "error", err)
+	}
+	if n, err := db.TrimNodePublicKeys(ctx); err != nil {
+		logger.Fatal("normalising stored WireGuard keys failed", "error", err)
+	} else if n > 0 {
+		logger.Info("removed stray whitespace from stored WireGuard public keys", "nodes", n)
+	}
+	if wasCombined, err := db.MigrateCombinedInstall(ctx); err != nil {
+		logger.Fatal("migrating combined install failed", "error", err)
+	} else if wasCombined {
+		logger.Warn("the combined install type no longer exists; this install now runs as a hub. " +
+			"An upstream hub peer it had stays in WireGuard, but Scutum no longer manages that link — " +
+			"to connect to another hub, enroll this hub's nodes there instead")
 	}
 
 	// --- JWT secret ---
@@ -137,9 +164,38 @@ func main() {
 		}
 	}
 
+	// --- Webhooks ---
+	dispatcher := webhooks.NewDispatcher(db)
+	dispatcher.Start(ctx)
+	handlers.SetWebhookSender(dispatcher)
+	utils.SetAuditHook(func(e utils.AuditEntry) {
+		if webhooks.IsCriticalAuditAction(e.Action) {
+			dispatcher.Send(webhooks.Event{Type: webhooks.EventAuditCritical, Timestamp: e.Time, Payload: map[string]any{
+				"action": e.Action, "outcome": e.Outcome, "actor": e.Actor, "actor_id": e.ActorID,
+				"client_ip": e.ClientIP, "path": e.Path, "details": e.Extra,
+			}})
+		}
+	})
+
 	wgChecker := &sync.DefaultWGChecker{Runner: sync.ContextRunner{Fn: utils.DefaultCommandRunner.Output}}
 	healer := sync.NewHealer(sync.HealerConfig{
 		Interval: healerInterval,
+		OnPeerStateChange: func(p sync.WGPeer, online bool) {
+			event := webhooks.EventNodeOffline
+			if online {
+				event = webhooks.EventNodeOnline
+			}
+			dispatcher.Send(webhooks.Event{Type: event, Payload: map[string]any{
+				"node_id": p.NodeID, "public_key": p.PublicKey, "endpoint": p.Endpoint,
+			}})
+		},
+		OnServiceRestart: func(service string, err error) {
+			payload := map[string]any{"service": service, "success": err == nil}
+			if err != nil {
+				payload["error"] = err.Error()
+			}
+			dispatcher.Send(webhooks.Event{Type: webhooks.EventHealerRestart, Payload: payload})
+		},
 	}, wgChecker)
 	defer healer.Stop()
 	healer.Start(ctx)
@@ -152,7 +208,8 @@ func main() {
 	}
 
 	isLeader := false
-	if complete, _ := db.IsSetupComplete(ctx); complete {
+	setupCompleteAtStart, _ := db.IsSetupComplete(ctx)
+	if setupCompleteAtStart {
 		acquired, err := db.AcquireHubLease(ctx, holderID, leaseTTL)
 		if err != nil {
 			logger.Error("hub lease acquisition error, continuing as follower", "error", err)
@@ -200,7 +257,6 @@ func main() {
 			logger.Info("another hub instance holds the leader lease; running as follower (API-only)")
 		}
 	}
-	_ = isLeader // used to gate wg-specific tasks if needed in the future
 
 	// --- TLS Configuration ---
 	certFile := os.Getenv("CERT_FILE")
@@ -298,12 +354,15 @@ func main() {
 	}
 	handlers.SetProxyHMACKey(hmacKey)
 	handlers.SetProxyTLSConfig(meshTLSConfig)
-	// Remote nodes store the hub's HMAC key as "hub_hmac_key" during setup.
-	// Use it for verifying hub-proxied requests instead of the locally generated key.
+	handlers.SetIsHub(func(ctx context.Context) bool {
+		it, err := db.GetInstallType(ctx)
+		return err == nil && it == store.InstallHub
+	})
+	// Remote nodes store the hub's HMAC key as "hub_hmac_key" during setup and
+	// accept requests signed with it as coming from their hub. A hub must not
+	// accept its own key that way: every Remote holds it.
 	if hubKey, err := db.GetSecret(ctx, "hub_hmac_key"); err == nil && len(hubKey) > 0 {
 		auth.SetHubHMACKey(hubKey)
-	} else {
-		auth.SetHubHMACKey(hmacKey)
 	}
 	pusher := sync.NewPusher(sync.PushConfig{HMACKey: hmacKey})
 
@@ -367,14 +426,6 @@ func main() {
 	// --- Router ---
 	apiMux := http.NewServeMux()
 
-	registrar := plugin.NewRouteRegistrar(apiMux, pluginRuntime)
-	ctx = context.WithValue(ctx, plugin.RegistrarKey{}, registrar)
-
-	// FIX: Pass registrar here
-	if err := loadPlugins(ctx, pluginRuntime, db, registrar); err != nil {
-		logger.Fatal("load plugins failed", "error", err)
-	}
-
 	// Pass logger to handlers that need it
 	handlers.SetLogger(logger)
 
@@ -384,6 +435,21 @@ func main() {
 		// Ensure that the authentication middleware runs before the permission check.
 		// This populates the user context needed by auth.Require.
 		return authMW(auth.Require(db, resource, action)(http.HandlerFunc(h)))
+	}
+
+	// --- Plugins ---
+	// Plugin routes (/api/plugin/{name}/...) need an authenticated caller:
+	// plugins:read for safe methods, plugins:write for everything else.
+	registrar := plugin.NewRouteRegistrar(apiMux, pluginRuntime, func(method string, h http.Handler) http.Handler {
+		action := "write"
+		if method == http.MethodGet || method == http.MethodHead {
+			action = "read"
+		}
+		return require("plugins", action, h.ServeHTTP)
+	})
+	ctx = context.WithValue(ctx, plugin.RegistrarKey{}, registrar)
+	if err := loadPlugins(ctx, pluginRuntime, db, registrar); err != nil {
+		logger.Fatal("load plugins failed", "error", err)
 	}
 
 	// requireDocker wraps require() and additionally checks that the Docker
@@ -396,7 +462,7 @@ func main() {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				json.NewEncoder(w).Encode(map[string]string{
-					"error": "Docker is not available on this node (socket not mounted)",
+					"error": "No container engine (Docker or Podman) is available on this node: mount its socket or set DOCKER_HOST",
 				})
 				return
 			}
@@ -406,7 +472,9 @@ func main() {
 
 	// --- Handlers ---
 	dockerCtrl := handlers.NewDockerHandler(db, db)
+	go utils.ReportContainerEngine(ctx, logger)
 	dockerCtrl.SetGroupStore(db)
+	dockerCtrl.SetPlacementStore(db)
 	kubernetesCtrl := handlers.NewKubernetesHandler(db, db)
 	secretsVaultCtrl := handlers.NewSecretsVaultHandler(db)
 	settingsCtrl := handlers.NewSettingsHandler(db)
@@ -419,9 +487,41 @@ func main() {
 	wgCtrl.SecretsDir = secretsDir
 	wgCtrl.SetPeerStore(db)
 	wgCtrl.SetEndpointStore(db)
-	pluginCtrl := handlers.NewPluginHandler(pluginRuntime, registrar)
+	pluginCtrl := handlers.NewPluginHandler(pluginRuntime, registrar, db)
 	authCtrl := handlers.NewAuthHandler(db, jwtSecret)
 	nodeCtrl := handlers.NewNodeHandler(db)
+	meshKeepalive := func(ctx context.Context) int {
+		if settings, err := db.GetSystemSettings(ctx); err == nil && settings.MeshKeepaliveSeconds > 0 {
+			return settings.MeshKeepaliveSeconds
+		}
+		return 25
+	}
+	nodeCtrl.SetPeerActivator(func(ctx context.Context, node store.NodeRecord) error {
+		peer, err := db.GetWGPeer(ctx, node.ID)
+		if err != nil {
+			return nil // enrolled without a stored peer; nothing to bring up
+		}
+		return utils.AddPeer("wg0", node.PublicKey, peer.Endpoint, peer.AllowedIPs, meshKeepalive(ctx))
+	})
+	joinCtrl := handlers.NewJoinHandler(db,
+		func() string {
+			// A publicly trusted ACME certificate is verified normally; a
+			// manual or self-signed one is pinned in the token.
+			if tlsMode != "manual" {
+				return ""
+			}
+			pemData, err := os.ReadFile(certFile)
+			if err != nil {
+				return ""
+			}
+			fp, _ := jointoken.CertFingerprint(pemData)
+			return fp
+		},
+		func(ctx context.Context, publicKey, allowedIPs string) error {
+			return utils.AddPeer("wg0", publicKey, "", allowedIPs, meshKeepalive(ctx))
+		},
+	)
+	joinCtrl.MTLSRequired = caCertFile != ""
 	filesCtrl := handlers.NewFilesHandler(db, dataDir)
 	networkPolicyCtrl := handlers.NewNetworkPolicyHandler(db, "wg0")
 	userCtrl := handlers.NewUserHandler(db)
@@ -436,8 +536,6 @@ func main() {
 	webhookCtrl := handlers.NewWebhookHandler(db)
 	scimCtrl := handlers.NewSCIMHandler(db)
 	auditFwdCtrl := handlers.NewAuditForwarderHandler(db)
-	dispatcher := webhooks.NewDispatcher(db)
-	dispatcher.Start(ctx)
 	go handlers.RunForwarder(ctx, db)
 	utils.SetObsSink(db)
 	setupCtrl := handlers.NewSetupHandler(db, filepath.Join(secretsDir, "kms.toml"), func(newProvider kms.Provider) {
@@ -449,6 +547,9 @@ func main() {
 		db.SwapKMS(newProvider)
 		if err := db.RotateKeys(ctx, oldProvider); err != nil {
 			logger.Warn("key rotation during setup failed — secrets may be unreadable after restart", "error", err)
+		}
+		if err := store.ResealDBKey(ctx, oldProvider, newProvider, dbKeyPath); err != nil {
+			logger.Error("re-sealing the database key failed — the encrypted database may not open after restart", "error", err)
 		}
 		logger.Info("kms provider switched", "provider", newProvider.Name())
 		if hubKeyErr == nil && len(hubKey) > 0 {
@@ -497,7 +598,12 @@ func main() {
 	// Nodes
 	apiMux.Handle("GET /nodes", require("nodes", "read", nodeCtrl.HandleList))
 	apiMux.Handle("GET /nodes/{id}", require("nodes", "read", nodeCtrl.HandleGet))
-	apiMux.Handle("POST /nodes", require("nodes", "write", nodeCtrl.HandleCreate))
+	// Creating a node can register it as approved directly (when approval isn't
+	// required), so it needs the same permission as approving one.
+	apiMux.Handle("POST /nodes", require("nodes", "admin", nodeCtrl.HandleCreate))
+	apiMux.Handle("POST /nodes/join-tokens", require("nodes", "admin", joinCtrl.HandleCreateToken))
+	// Public: the one-time token secret in the body is the credential.
+	apiMux.Handle("POST /nodes/join", rateLimitMW(http.HandlerFunc(joinCtrl.HandleJoin)))
 	apiMux.Handle("DELETE /nodes/{id}", require("nodes", "admin", nodeCtrl.HandleDelete))
 	apiMux.Handle("POST /nodes/{id}/approve", require("nodes", "admin", nodeCtrl.HandleApprove))
 	apiMux.Handle("POST /nodes/{id}/reject", require("nodes", "admin", nodeCtrl.HandleReject))
@@ -529,9 +635,14 @@ func main() {
 	apiMux.Handle("DELETE /roles/{id}", require("admin", "admin", roleCtrl.HandleDelete))
 
 	// Docker
+	apiMux.Handle("GET /docker/engine", requireDocker("docker", "read", dockerCtrl.HandleEngine))
 	apiMux.Handle("GET /docker/containers", requireDocker("docker", "read", dockerCtrl.HandleListContainers))
 	apiMux.Handle("POST /docker/deploy", requireDocker("docker", "write", dockerCtrl.PostDeploy))
-	apiMux.Handle("POST /docker/deploy-compose", requireDocker("docker", "write", dockerCtrl.HandleDeployCompose))
+	// Not requireDocker: a placed deployment may target only other nodes. The
+	// handler checks for a local engine when it deploys locally.
+	apiMux.Handle("POST /docker/deploy-compose", require("docker", "write", dockerCtrl.HandleDeployCompose))
+	apiMux.Handle("POST /docker/placement/dry-run", require("docker", "read", dockerCtrl.HandlePlacementDryRun))
+	apiMux.Handle("GET /docker/placement/history", require("docker", "read", dockerCtrl.HandlePlacementHistory))
 	apiMux.Handle("GET /docker/containers/{id}", requireDocker("docker", "read", dockerCtrl.HandleInspect))
 	apiMux.Handle("GET /docker/containers/{id}/logs-json", requireDocker("docker", "read", dockerCtrl.HandleLogsJSON))
 	apiMux.Handle("POST /docker/containers/{id}/start", requireDocker("docker", "write", dockerCtrl.HandleStart))
@@ -622,7 +733,10 @@ func main() {
 
 	// WireGuard
 	apiMux.Handle("POST /network/peer", require("wireguard", "write", wgCtrl.HandleAddPeer))
-	apiMux.Handle("POST /network/register-endpoint", require("wireguard", "write", wgCtrl.HandleRegisterEndpoint))
+	// Called by Remotes, signed with this hub's proxy key; the handler checks
+	// the signature (it isn't a user session or API key).
+	wgCtrl.SetNodeRequestVerifier(func(r *http.Request) bool { return auth.VerifyRequestSignature(r, hmacKey) })
+	apiMux.Handle("POST /network/register-endpoint", rateLimitMW(http.HandlerFunc(wgCtrl.HandleRegisterEndpoint)))
 	apiMux.Handle("GET /network/status", require("wireguard", "read", wgCtrl.HandleGetStatus))
 	apiMux.Handle("GET /network/mesh-summary", require("wireguard", "read", wgCtrl.HandleMeshSummary))
 	apiMux.Handle("GET /network/peers", require("wireguard", "read", wgCtrl.HandlePeerStatus))
@@ -641,6 +755,44 @@ func main() {
 	// Relay target: the hub calls this on itself (in-process, via Reconcile)
 	// and, over the HMAC-signed hub-to-node channel, on every other node.
 	apiMux.Handle("POST /network/policy/apply", require("network", "write", networkPolicyCtrl.HandleApplyLocal))
+
+	// Direct edge-to-edge mesh. The hub pushes each edge the other edges'
+	// public endpoints; edges peer with each other directly and fall back to
+	// the hub relay when the direct path fails. Both halves run on every
+	// install and check the install type themselves, since setup can finish
+	// after startup.
+	isFollower := setupCompleteAtStart && !isLeader
+	meshPusher := handlers.NewMeshPusher(db,
+		func(ctx context.Context) bool {
+			it, err := db.GetInstallType(ctx)
+			return err == nil && it == store.InstallHub && !isFollower
+		},
+		func() (map[string]string, error) { return utils.GetPeerEndpoints("wg0") },
+	)
+	meshPusher.Start(ctx, 30*time.Second)
+	handlers.SetMeshPolicyHook(meshPusher.Trigger)
+	meshReconciler := sync.NewMeshReconciler(sync.MeshConfig{
+		IfaceName: "wg0",
+		SelfKey: func() string {
+			out, err := utils.DefaultCommandRunner.Output("wg", "show", "wg0", "public-key")
+			if err != nil {
+				return ""
+			}
+			return strings.TrimSpace(string(out))
+		},
+	}, wgChecker)
+	meshReconciler.Start(ctx, 30*time.Second)
+	meshEdgeCtrl := handlers.NewMeshEdgeHandler(func(ctx context.Context) ([]byte, error) {
+		return db.GetSecret(ctx, "hub_hmac_key")
+	}, meshReconciler)
+	apiMux.Handle("POST /mesh/peers", require("network", "write", meshEdgeCtrl.HandleApply))
+	apiMux.Handle("GET /mesh/status", require("network", "read", func(w http.ResponseWriter, r *http.Request) {
+		if it, err := db.GetInstallType(r.Context()); err == nil && it == store.InstallHub {
+			meshPusher.HandleStatus(w, r)
+			return
+		}
+		meshEdgeCtrl.HandleStatus(w, r)
+	}))
 
 	// Plugin management
 	apiMux.Handle("POST /plugins/load", require("plugins", "admin", pluginCtrl.HandleLoad))
@@ -668,7 +820,7 @@ func main() {
 	apiMux.Handle("GET /kubernetes/{ns}/pods/{name}/metrics-scrape", require("kubernetes", "read", kubernetesCtrl.HandlePodMetricsScrape))
 
 	// Sync (push config to edges)
-	syncCtrl := handlers.NewSyncHandler(db, pusher, clientTLSConfig)
+	syncCtrl := handlers.NewSyncHandler(db, pusher, meshPusher, clientTLSConfig)
 	apiMux.Handle("POST /sync/push", require("sync", "write", syncCtrl.HandlePush))
 	apiMux.Handle("POST /sync/register-edge", require("sync", "admin", syncCtrl.HandleRegisterEdge))
 
@@ -682,6 +834,10 @@ func main() {
 	apiMux.Handle("DELETE /federation/peers/{id}", require("admin", "admin", federationCtrl.HandleDelete))
 
 	// Node groups and labels
+	// Ansible dynamic inventory (read-only; Scutum never runs playbooks).
+	ansibleCtrl := handlers.NewAnsibleHandler(db)
+	apiMux.Handle("GET /ansible/inventory", require("nodes", "read", ansibleCtrl.HandleInventory))
+	apiMux.Handle("GET /ansible/inventory.py", require("nodes", "read", ansibleCtrl.HandleInventoryScript))
 	apiMux.Handle("GET /nodes/{id}/labels", require("nodes", "read", nodeGroupsCtrl.HandleGetLabels))
 	apiMux.Handle("PUT /nodes/{id}/labels", require("nodes", "write", nodeGroupsCtrl.HandleSetLabels))
 	apiMux.Handle("GET /groups", require("nodes", "read", nodeGroupsCtrl.HandleListGroups))
@@ -825,7 +981,7 @@ func main() {
 					}
 					logger.Warn("certificate expiring soon", "role", c.Role, "subject", c.Subject, "days_remaining", c.DaysRemaining)
 					dispatcher.Send(webhooks.Event{
-						Type:      "certificate.expiring",
+						Type:      webhooks.EventCertExpiring,
 						Timestamp: time.Now(),
 						Payload: map[string]any{
 							"role":           c.Role,
@@ -1031,26 +1187,53 @@ func main() {
 }
 
 func initLogger() *utils.Logger {
-	level := slog.LevelInfo
-	if os.Getenv("LOG_LEVEL") == "debug" {
-		level = slog.LevelDebug
-	}
+	level, levelErr := utils.ParseLogLevel(os.Getenv("LOG_LEVEL"))
 	auditEnabled := os.Getenv("AUDIT_ENABLED") == "true"
-	return utils.InitLogger(level, auditEnabled)
+	l := utils.InitLogger(level, auditEnabled)
+	if levelErr != nil {
+		l.Warn("invalid LOG_LEVEL, using info", "error", levelErr)
+	}
+	return l
 }
 
+// getDataDir and getSecretsDir default to directories next to where Scutum is
+// started. Releases up to v0.1.0 defaulted to ../data and ../secrets; an
+// install that still has those and no ./data or ./secrets keeps using them.
 func getDataDir() string {
-	if dir := os.Getenv("DATA_DIR"); dir != "" {
-		return dir
+	dir, legacy := utils.ResolveDir(os.Getenv("DATA_DIR"), "./data", "../data")
+	if legacy {
+		logger.Warn("using legacy data directory ../data; set DATA_DIR to keep this location, or move it to ./data", "dir", dir)
 	}
-	return "../data"
+	return dir
 }
 
 func getSecretsDir() string {
-	if dir := os.Getenv("SECRETS_DIR"); dir != "" {
-		return dir
+	dir, legacy := utils.ResolveDir(os.Getenv("SECRETS_DIR"), "./secrets", "../secrets")
+	if legacy {
+		logger.Warn("using legacy secrets directory ../secrets; set SECRETS_DIR to keep this location, or move it to ./secrets", "dir", dir)
 	}
-	return "../secrets"
+	return dir
+}
+
+// sqliteEncryptionKey returns the key to open the SQLite database at dbPath
+// with, or nil to open it unencrypted. DB_ENCRYPTION=true turns encryption on;
+// once a key file exists it stays on.
+func sqliteEncryptionKey(ctx context.Context, provider kms.Provider, dbPath, keyPath string) ([]byte, error) {
+	setup, err := store.PrepareSQLiteEncryption(ctx, provider, dbPath, keyPath, os.Getenv("DB_ENCRYPTION") == "true")
+	if err != nil {
+		return nil, err
+	}
+	if setup.Key == nil {
+		return nil, nil
+	}
+	if setup.KeyCreated {
+		logger.Warn("generated a new database encryption key — back it up together with your KMS configuration; without it the database cannot be read", "key_file", keyPath)
+	}
+	if setup.BackupPath != "" {
+		logger.Warn("encrypted the existing database; the unencrypted original was kept — delete it once you've confirmed everything works", "backup", setup.BackupPath)
+	}
+	logger.Info("sqlite database encrypted at rest", "key_file", keyPath)
+	return setup.Key, nil
 }
 
 func initKMS(ctx context.Context, secretsDir string) (kms.Provider, error) {
@@ -1169,7 +1352,7 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 
 	for _, node := range nodes {
 		// Only register nodes with the pusher if we are the hub and they are edge nodes.
-		if installType == store.InstallHub && (node.Type == "remote" || node.Type == "combined") {
+		if installType == store.InstallHub && node.Type == "remote" {
 			apiBase := roaming.NodeAPIBase(node.Address)
 			if apiBase != "" {
 				token, _ := db.GetSecret(ctx, "edge_token_"+node.ID)
@@ -1182,7 +1365,7 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 		// Hub monitors edge nodes. Edge nodes monitor the hub node.
 		shouldHeal := false
 		if installType == store.InstallHub {
-			shouldHeal = (node.Type == "remote" || node.Type == "combined")
+			shouldHeal = node.Type == "remote"
 		} else {
 			shouldHeal = (node.Type == "hub")
 		}
@@ -1200,6 +1383,7 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 				nodeID := node.ID        // capture for closure
 				pubKey := node.PublicKey // capture for closure
 				healer.AddPeer(sync.WGPeer{
+					NodeID:     nodeID,
 					IfaceName:  "wg0",
 					PublicKey:  pubKey,
 					Endpoint:   p.Endpoint,
@@ -1222,7 +1406,7 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 	return nil
 }
 
-// registerOwnEndpoint runs once at startup on edge (remote/combined) nodes. It
+// registerOwnEndpoint runs once at startup on edge (remote) nodes. It
 // pushes the node's current WireGuard listen port to the hub so the hub's
 // wg_peers table reflects the correct endpoint after a restart or IP change.
 //
@@ -1233,7 +1417,7 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 // layer re-registration is needed.
 func registerOwnEndpoint(ctx context.Context, db *store.Store, logger *utils.Logger, tlsConfig *tls.Config) {
 	installType, err := db.GetInstallType(ctx)
-	if err != nil || (installType != store.InstallRemote && installType != store.InstallCombined) {
+	if err != nil || installType != store.InstallRemote {
 		return
 	}
 
@@ -1376,7 +1560,12 @@ func tracingMiddleware(l *utils.Logger, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		traceID := utils.NewTraceID()
+		// Continue the caller's trace (e.g. the hub relaying to this node)
+		// when it sent a valid W3C traceparent; otherwise start a new one.
+		traceID, parentSpanID, ok := utils.ParseTraceparent(r.Header.Get(utils.TraceparentHeader))
+		if !ok {
+			traceID, parentSpanID = utils.NewTraceID(), ""
+		}
 		spanID := utils.NewSpanID()
 		ctx := utils.WithTraceContext(r.Context(), traceID, spanID)
 		start := time.Now()
@@ -1390,16 +1579,17 @@ func tracingMiddleware(l *utils.Logger, next http.Handler) http.Handler {
 			errMsg = fmt.Sprintf("HTTP %d", rw.statusCode)
 		}
 		utils.AppendSpan(utils.TraceEntry{
-			TraceID:    traceID,
-			SpanID:     spanID,
-			Name:       r.Method + " " + r.URL.Path,
-			Service:    "scutum",
-			Kind:       "server",
-			Time:       start,
-			DurationMs: elapsed.Milliseconds(),
-			Status:     status,
-			Error:      errMsg,
-			Source:     "internal",
+			TraceID:      traceID,
+			SpanID:       spanID,
+			ParentSpanID: parentSpanID,
+			Name:         r.Method + " " + r.URL.Path,
+			Service:      "scutum",
+			Kind:         "server",
+			Time:         start,
+			DurationMs:   elapsed.Milliseconds(),
+			Status:       status,
+			Error:        errMsg,
+			Source:       "internal",
 			Attributes: map[string]string{
 				"http.method":      r.Method,
 				"http.route":       r.URL.Path,
