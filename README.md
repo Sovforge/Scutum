@@ -551,7 +551,7 @@ Environment variables:
 | `PORT` | `8080` | HTTP listen port |
 | `DATA_DIR` | `./data` (`/data` in the Docker image) | Directory for the SQLite database and persistent state. An install from v0.1.0 or earlier that has `../data` and no `./data` keeps using `../data`, with a warning in the log |
 | `SECRETS_DIR` | `./secrets` (`/secrets` in the Docker image) | Directory for TLS keys and KMS configuration. Falls back to an existing `../secrets` the same way as `DATA_DIR` |
-| `DATABASE_URL` | *(unset — uses SQLite)* | Postgres (`postgres://...`) or MySQL (`mysql://...`) DSN, or a path to a SQLite file |
+| `DATABASE_URL` | *(unset — uses SQLite)* | A path to a SQLite file; PostgreSQL (tested with 17) as `postgres://user:pass@host:5432/scutum?sslmode=disable`; or MySQL (8.0.13+, tested with 8.4) / MariaDB (10.2+) as `mysql://user:pass@tcp(host:3306)/scutum` (a [Go MySQL driver DSN](https://github.com/go-sql-driver/mysql#dsn-data-source-name) after `mysql://`; add `?tls=true` for TLS) |
 | `DB_ENCRYPTION` | `false` | Set to `true` to encrypt the SQLite database file at rest (see [Encrypted SQLite](#encrypted-sqlite)) |
 | `DOCKER_HOST` | *(auto-detected)* | Container engine API: `unix:///path/to.sock` or `tcp://host:port` (no TLS). See [Docker and Podman](#docker-and-podman) |
 | `LOG_LEVEL` | `info` | Log verbosity at startup: `debug`, `info`, `warn`, or `error`. It can also be changed at runtime under **Settings** |

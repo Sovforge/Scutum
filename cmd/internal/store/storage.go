@@ -95,6 +95,6 @@ func (s *Store) DeleteStorageBackend(ctx context.Context, id string) error {
 	if n == 0 {
 		return fmt.Errorf("storage backend not found")
 	}
-	s.db.ExecContext(ctx, fmt.Sprintf(`DELETE FROM secrets WHERE key = %s`, s.ph(1)), "storage:"+id+":secret_key") //nolint
+	s.db.ExecContext(ctx, fmt.Sprintf(`DELETE FROM secrets WHERE %s = %s`, s.ident("key"), s.ph(1)), "storage:"+id+":secret_key") //nolint
 	return nil
 }

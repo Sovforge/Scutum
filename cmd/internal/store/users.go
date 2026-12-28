@@ -43,7 +43,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]UserRecord, error) {
 func (s *Store) GetUser(ctx context.Context, id string) (UserRecord, error) {
 	var u UserRecord
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, created_at FROM users WHERE id = ?`, id,
+		s.rebind(`SELECT id, username, password_hash, created_at FROM users WHERE id = ?`), id,
 	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.CreatedAt)
 	if err == sql.ErrNoRows {
 		return UserRecord{}, fmt.Errorf("user not found")
@@ -53,7 +53,7 @@ func (s *Store) GetUser(ctx context.Context, id string) (UserRecord, error) {
 
 func (s *Store) UpdateUserUsername(ctx context.Context, id, username string) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE users SET username = ? WHERE id = ?`, username, id)
+		s.rebind(`UPDATE users SET username = ? WHERE id = ?`), username, id)
 	if err != nil {
 		return err
 	}
@@ -66,7 +66,7 @@ func (s *Store) UpdateUserUsername(ctx context.Context, id, username string) err
 
 func (s *Store) UpdateUserPassword(ctx context.Context, id, passwordHash string) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, id)
+		s.rebind(`UPDATE users SET password_hash = ? WHERE id = ?`), passwordHash, id)
 	if err != nil {
 		return err
 	}
@@ -78,7 +78,7 @@ func (s *Store) UpdateUserPassword(ctx context.Context, id, passwordHash string)
 }
 
 func (s *Store) DeleteUser(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, s.rebind(`DELETE FROM users WHERE id = ?`), id)
 	if err != nil {
 		return err
 	}
@@ -90,10 +90,10 @@ func (s *Store) DeleteUser(ctx context.Context, id string) error {
 }
 
 func (s *Store) GetUserRoleNames(ctx context.Context, userID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.db.QueryContext(ctx, s.rebind(`
 		SELECT r.name FROM roles r
 		JOIN user_roles ur ON ur.role_id = r.id
-		WHERE ur.user_id = ?`, userID)
+		WHERE ur.user_id = ?`), userID)
 	if err != nil {
 		return nil, err
 	}
@@ -117,12 +117,12 @@ func (s *Store) SetUserRoles(ctx context.Context, userID string, roleIDs []strin
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM user_roles WHERE user_id = ?`, userID); err != nil {
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM user_roles WHERE user_id = ?`), userID); err != nil {
 		return err
 	}
 	for _, rid := range roleIDs {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)`, userID, rid); err != nil {
+			s.rebind(`INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)`), userID, rid); err != nil {
 			return err
 		}
 	}
@@ -131,7 +131,7 @@ func (s *Store) SetUserRoles(ctx context.Context, userID string, roleIDs []strin
 
 func (s *Store) ListAPIKeys(ctx context.Context, userID string) ([]APIKeyRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, expires_at, created_at FROM api_keys WHERE user_id = ? ORDER BY created_at DESC`,
+		s.rebind(`SELECT id, name, expires_at, created_at FROM api_keys WHERE user_id = ? ORDER BY created_at DESC`),
 		userID)
 	if err != nil {
 		return nil, err
@@ -192,7 +192,7 @@ func (s *Store) SetUserTOTPEnabled(ctx context.Context, userID string, enabled b
 
 func (s *Store) DeleteAPIKey(ctx context.Context, id, userID string) error {
 	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM api_keys WHERE id = ? AND user_id = ?`, id, userID)
+		s.rebind(`DELETE FROM api_keys WHERE id = ? AND user_id = ?`), id, userID)
 	if err != nil {
 		return err
 	}

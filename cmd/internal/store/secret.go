@@ -55,7 +55,7 @@ func (s *Store) GetSecret(ctx context.Context, key string) ([]byte, error) {
 	var d kms.DEK
 	var providerName string
 	err := s.db.QueryRowContext(ctx,
-		fmt.Sprintf(`SELECT dek_encrypted, value_encrypted, provider FROM secrets WHERE key = %s`, s.ph(1)), key,
+		fmt.Sprintf(`SELECT dek_encrypted, value_encrypted, provider FROM secrets WHERE %s = %s`, s.ident("key"), s.ph(1)), key,
 	).Scan(&d.EncryptedKey, &d.Ciphertext, &providerName)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("secret %q not found", key)
@@ -68,7 +68,7 @@ func (s *Store) GetSecret(ctx context.Context, key string) ([]byte, error) {
 }
 
 func (s *Store) RotateKeys(ctx context.Context, oldProvider kms.Provider) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT key, dek_encrypted FROM secrets`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+s.ident("key")+`, dek_encrypted FROM secrets`)
 	if err != nil {
 		return fmt.Errorf("rotate query: %w", err)
 	}
@@ -91,7 +91,7 @@ func (s *Store) RotateKeys(ctx context.Context, oldProvider kms.Provider) error 
 	}
 
 	updateQ := fmt.Sprintf(
-		`UPDATE secrets SET dek_encrypted = %s, provider = %s, updated_at = %s WHERE key = %s`,
+		`UPDATE secrets SET dek_encrypted = %s, provider = %s, updated_at = %s WHERE `+s.ident("key")+` = %s`,
 		s.ph(1), s.ph(2), s.ph(3), s.ph(4),
 	)
 	for _, e := range entries {
@@ -111,7 +111,7 @@ func (s *Store) ReEncryptAllDEKs(ctx context.Context, oldMasterKey, newMasterKey
 	oldProvider := &localKeyAdapter{key: oldMasterKey}
 	newProvider := &localKeyAdapter{key: newMasterKey}
 
-	rows, err := s.db.QueryContext(ctx, `SELECT key, dek_encrypted FROM secrets`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+s.ident("key")+`, dek_encrypted FROM secrets`)
 	if err != nil {
 		return fmt.Errorf("query: %w", err)
 	}
@@ -134,7 +134,7 @@ func (s *Store) ReEncryptAllDEKs(ctx context.Context, oldMasterKey, newMasterKey
 	}
 
 	updateQ := fmt.Sprintf(
-		`UPDATE secrets SET dek_encrypted = %s, provider = %s, updated_at = %s WHERE key = %s`,
+		`UPDATE secrets SET dek_encrypted = %s, provider = %s, updated_at = %s WHERE `+s.ident("key")+` = %s`,
 		s.ph(1), s.ph(2), s.ph(3), s.ph(4),
 	)
 	for _, e := range entries {
