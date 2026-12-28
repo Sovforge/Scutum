@@ -58,7 +58,7 @@ func (s *Store) GetSecret(ctx context.Context, key string) ([]byte, error) {
 		fmt.Sprintf(`SELECT dek_encrypted, value_encrypted, provider FROM secrets WHERE %s = %s`, s.ident("key"), s.ph(1)), key,
 	).Scan(&d.EncryptedKey, &d.Ciphertext, &providerName)
 	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("secret %q not found", key)
+		return nil, fmt.Errorf("secret %q not found: %w", key, sql.ErrNoRows)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("query secret %s: %w", key, err)

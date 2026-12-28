@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -465,6 +466,8 @@ func main() {
 		return require("plugins", action, h.ServeHTTP)
 	})
 	ctx = context.WithValue(ctx, plugin.RegistrarKey{}, registrar)
+	handlers.SetDefaultPluginsDir(filepath.Join(dataDir, "plugins"))
+	plugin.SetKVBackend(pluginKV{db: db})
 	if err := loadPlugins(ctx, pluginRuntime, db, registrar); err != nil {
 		logger.Fatal("load plugins failed", "error", err)
 	}
@@ -1321,6 +1324,12 @@ func loadPlugins(ctx context.Context, rt *plugin.Runtime, db *store.Store, rr *p
 	}
 	for _, p := range ps {
 		// FIX: Pass the registrar to the Load method
+		if _, statErr := os.Stat(p.Path); os.IsNotExist(statErr) {
+			// Plugins uploaded before they were stored under DATA_DIR lived
+			// inside the container and are gone once it is recreated.
+			logger.Warn("plugin file is missing; upload the plugin again", "name", p.Name, "path", p.Path, "plugins_dir", handlers.PluginsDir())
+			continue
+		}
 		if err := rt.Load(ctx, p.Name, p.Path, rr); err != nil {
 			logger.Warn("failed to load plugin", "name", p.Name, "error", err)
 		} else {
@@ -1690,4 +1699,23 @@ func rateLimitMW(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// pluginKV persists the plugin KV store in the database's encrypted secret
+// store, under "plugin_kv/<key>".
+type pluginKV struct{ db *store.Store }
+
+func (k pluginKV) Get(key string) ([]byte, bool, error) {
+	v, err := k.db.GetSecret(context.Background(), "plugin_kv/"+key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return v, true, nil
+}
+
+func (k pluginKV) Set(key string, value []byte) error {
+	return k.db.SetSecret(context.Background(), "plugin_kv/"+key, value)
 }

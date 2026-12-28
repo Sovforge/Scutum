@@ -567,7 +567,7 @@ Environment variables:
 | `AUDIT_ENABLED` | `false` | Set to `true` to enable the security audit log |
 | `AUDIT_RETENTION_DAYS` | `365` | Days to retain audit log entries (CRA recommends ≥ 1 year) |
 | `HEALER_INTERVAL` | `30s` | How often the mesh healer reconciles peer state (Go duration string) |
-| `PLUGINS_DIR` | `/app/plugins` | Directory where uploaded WASM plugins are stored |
+| `PLUGINS_DIR` | `$DATA_DIR/plugins` | Directory where uploaded WASM plugins are stored. Before this version it was `/app/plugins`, inside the container, so plugins were lost when the container was recreated: upload them again after upgrading |
 
 ### Encrypted SQLite
 

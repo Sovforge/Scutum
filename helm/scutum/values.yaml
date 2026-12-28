@@ -22,7 +22,7 @@ config:
   healerInterval: 30s
   dataDir: /data
   secretsDir: /secrets
-  # pluginsDir: /app/plugins
+  # pluginsDir: /data/plugins  # default: <dataDir>/plugins, on the data PVC
 
 ## External database URL. Leave empty to use SQLite stored in the data PVC.
 ## Required if replicaCount > 1.

@@ -140,10 +140,7 @@ func (h *PluginHandler) HandleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pluginsDir := os.Getenv("PLUGINS_DIR")
-	if pluginsDir == "" {
-		pluginsDir = "/app/plugins"
-	}
+	pluginsDir := PluginsDir()
 	if err := os.MkdirAll(pluginsDir, 0755); err != nil {
 		http.Error(w, "failed to create plugins directory", http.StatusInternalServerError)
 		return
@@ -185,4 +182,22 @@ func (h *PluginHandler) HandleUpload(w http.ResponseWriter, r *http.Request) {
 		"name": name,
 		"path": destPath,
 	})
+}
+
+// defaultPluginsDir is where uploads go when PLUGINS_DIR isn't set; main
+// sets it to $DATA_DIR/plugins so plugins live on the data volume. It used
+// to be /app/plugins, inside the container, so recreating the container
+// (any image upgrade) lost every uploaded plugin.
+var defaultPluginsDir = "plugins"
+
+// SetDefaultPluginsDir sets the plugins directory used when PLUGINS_DIR is
+// unset.
+func SetDefaultPluginsDir(dir string) { defaultPluginsDir = dir }
+
+// PluginsDir is where uploaded plugins are stored.
+func PluginsDir() string {
+	if d := os.Getenv("PLUGINS_DIR"); d != "" {
+		return d
+	}
+	return defaultPluginsDir
 }

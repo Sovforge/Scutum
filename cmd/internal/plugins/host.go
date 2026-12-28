@@ -102,9 +102,7 @@ func hostKVGet(_ context.Context, mod api.Module, keyPtr, keyLen uint32) uint64 
 	if !ok {
 		return 0
 	}
-	KVStore.mu.RLock()
-	val, exists := KVStore.store[key]
-	KVStore.mu.RUnlock()
+	val, exists := KVGet(key)
 	if !exists || val == "" {
 		return 0
 	}
@@ -124,9 +122,7 @@ func hostKVSet(_ context.Context, mod api.Module, keyPtr, keyLen, valPtr, valLen
 	if !ok {
 		return
 	}
-	KVStore.mu.Lock()
-	KVStore.store[key] = val
-	KVStore.mu.Unlock()
+	KVSet(key, val)
 }
 
 // hostRegisterRoute is called by a plugin to register an HTTP route with the host.
@@ -155,8 +151,9 @@ func hostRegisterRoute(ctx context.Context, mod api.Module,
 	rr.AddRoute(pluginName(mod), method, path, handler)
 }
 
-// KVStore is the host-side persistent store visible to all plugins.
-// Exported for testing.
+// KVStore is the host-side store visible to all plugins: an in-memory
+// cache in front of KVBackend, which persists values (main wires it to the
+// database). Exported for testing.
 var KVStore = struct {
 	mu    sync.RWMutex
 	store map[string]string
@@ -164,13 +161,39 @@ var KVStore = struct {
 	store: make(map[string]string),
 }
 
+// KVPersister persists plugin KV values. Without one, values only live in
+// memory and are lost on restart.
+type KVPersister interface {
+	Get(key string) (value []byte, found bool, err error)
+	Set(key string, value []byte) error
+}
+
+var kvBackend KVPersister
+
+// SetKVBackend makes the plugin KV store persistent.
+func SetKVBackend(b KVPersister) { kvBackend = b }
+
 // KVGet retrieves a value from the plugin KV store.
 // Exported for testing.
 func KVGet(key string) (string, bool) {
 	KVStore.mu.RLock()
 	val, exists := KVStore.store[key]
 	KVStore.mu.RUnlock()
-	return val, exists
+	if exists || kvBackend == nil {
+		return val, exists
+	}
+	b, found, err := kvBackend.Get(key)
+	if err != nil {
+		log.Printf("[plugins] kv_get %q: %v", key, err)
+		return "", false
+	}
+	if !found {
+		return "", false
+	}
+	KVStore.mu.Lock()
+	KVStore.store[key] = string(b)
+	KVStore.mu.Unlock()
+	return string(b), true
 }
 
 // KVSet stores a value in the plugin KV store.
@@ -179,6 +202,11 @@ func KVSet(key, value string) {
 	KVStore.mu.Lock()
 	KVStore.store[key] = value
 	KVStore.mu.Unlock()
+	if kvBackend != nil {
+		if err := kvBackend.Set(key, []byte(value)); err != nil {
+			log.Printf("[plugins] kv_set %q not persisted: %v", key, err)
+		}
+	}
 }
 
 // ClearKVStore clears the plugin KV store.
