@@ -243,6 +243,9 @@ func main() {
 						} else {
 							logger.Info("restored wireguard interface wg0")
 							restoreWGPeers(ctx, db, logger)
+							if err := handlers.RestoreFederationPeers(ctx, db); err != nil {
+								logger.Warn("failed to restore some federation peers", "error", err)
+							}
 						}
 					}
 				}
