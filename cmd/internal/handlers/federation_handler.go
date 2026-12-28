@@ -39,6 +39,13 @@ func NewFederationHandlerWithRunner(s federationStore, r utils.CommandRunner) *F
 	return &FederationHandler{store: s, runner: r}
 }
 
+// federationChanged is called after a federation peer is added or removed,
+// so edges are told about the new set of federated networks.
+var federationChanged = func() {}
+
+// SetFederationChangeHook registers fn to run when federation peers change.
+func SetFederationChangeHook(fn func()) { federationChanged = fn }
+
 type federationPeerRequest struct {
 	Name        string `json:"name"`
 	HubURL      string `json:"hub_url"`
@@ -109,6 +116,7 @@ func (h *FederationHandler) HandleCreate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	federationChanged()
 	peer, _ := h.store.GetFederationPeer(r.Context(), id)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -139,6 +147,7 @@ func (h *FederationHandler) HandleDelete(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "failed to delete peer", http.StatusInternalServerError)
 		return
 	}
+	federationChanged()
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -33,6 +33,28 @@ type meshStore interface {
 	ListWGPeers(ctx context.Context) ([]store.WGPeerRecord, error)
 	ListNetworkPolicies(ctx context.Context) ([]store.NetworkPolicy, error)
 	GetNetworkDefaultDeny(ctx context.Context) (bool, error)
+	ListFederationPeers(ctx context.Context) ([]store.FederationPeer, error)
+}
+
+// federatedRoutes returns the networks of every federated hub, which edges
+// route through their hub so they can reach nodes behind it.
+func federatedRoutes(ctx context.Context, st meshStore) ([]string, error) {
+	peers, err := st.ListFederationPeers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list federation peers: %w", err)
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range peers {
+		for _, c := range splitCIDRs(p.AllowedIPs) {
+			if !seen[c] {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // MeshPeerList is the direct-peer list the hub hands to edges.
@@ -183,11 +205,17 @@ func (p *MeshPusher) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("list nodes: %w", err)
 	}
 
+	routes, err := federatedRoutes(ctx, p.store)
+	if err != nil {
+		return err
+	}
+
 	peersJSON, _ := json.Marshal(list.Peers)
-	sum := sha256.Sum256(peersJSON)
+	routesJSON, _ := json.Marshal(routes)
+	sum := sha256.Sum256(append(peersJSON, routesJSON...))
 	hash := hex.EncodeToString(sum[:])
 
-	payload := sync.SyncPayload{Version: sync.NewVersion(), Peers: list.Peers, IssuedAt: time.Now().UTC()}
+	payload := sync.SyncPayload{Version: sync.NewVersion(), Peers: list.Peers, Routes: routes, IssuedAt: time.Now().UTC()}
 	if err := payload.Sign(proxyHMACKey); err != nil {
 		return fmt.Errorf("sign mesh payload: %w", err)
 	}
@@ -318,6 +346,8 @@ func postToNode(ctx context.Context, node store.NodeRecord, body []byte) error {
 type MeshEdgeHandler struct {
 	hubKey     func(ctx context.Context) ([]byte, error)
 	reconciler *sync.MeshReconciler
+	// hubRoutes applies the payload's Routes (see SetHubRoutesApplier).
+	hubRoutes func(ctx context.Context, routes []string) error
 
 	mu      gosync.Mutex
 	applier *sync.EdgeApplier
@@ -340,8 +370,22 @@ func (h *MeshEdgeHandler) getApplier(ctx context.Context) (*sync.EdgeApplier, er
 	if err != nil || len(key) == 0 {
 		return nil, fmt.Errorf("hub key not configured")
 	}
-	h.applier = sync.NewEdgeApplier(key, h.reconciler.Apply)
+	h.applier = sync.NewEdgeApplier(key, func(ctx context.Context, p sync.SyncPayload) error {
+		if err := h.reconciler.Apply(ctx, p); err != nil {
+			return err
+		}
+		if h.hubRoutes != nil {
+			return h.hubRoutes(ctx, p.Routes)
+		}
+		return nil
+	})
 	return h.applier, nil
+}
+
+// SetHubRoutesApplier sets what handles the networks a push says are
+// reachable through the hub. Call before serving.
+func (h *MeshEdgeHandler) SetHubRoutesApplier(fn func(ctx context.Context, routes []string) error) {
+	h.hubRoutes = fn
 }
 
 // HandleApply is POST /mesh/peers.
