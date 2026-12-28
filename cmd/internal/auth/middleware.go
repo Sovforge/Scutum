@@ -17,6 +17,10 @@ import (
 type Store interface {
 	UserByAPIKey(keyHash string) (userID, username string, err error)
 	UserHasPermission(userID, resource, action string) (bool, error)
+	// UserActive reports whether the user exists and isn't disabled (SCIM
+	// "active": false). Checked on every request, so deactivating or
+	// deleting a user ends their sessions and API keys at once.
+	UserActive(userID string) (bool, error)
 }
 
 var publicRoutes = map[string]bool{
@@ -85,6 +89,23 @@ func Middleware(store Store, jwtSecret []byte) func(http.Handler) http.Handler {
 				})
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
+			}
+			if claims.UserID != "hub" {
+				if active, err := store.UserActive(claims.UserID); err != nil || !active {
+					utils.AppendAudit(utils.AuditEntry{
+						Time:     time.Now().UTC(),
+						Action:   "AUTH_FAILURE",
+						Actor:    claims.Username,
+						ActorID:  claims.UserID,
+						Outcome:  utils.OutcomeFailure,
+						Method:   r.Method,
+						Path:     r.URL.Path,
+						ClientIP: r.RemoteAddr,
+						Extra:    map[string]string{"reason": "account_disabled_or_deleted"},
+					})
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
 			}
 			next.ServeHTTP(w, r.WithContext(WithClaims(r.Context(), claims)))
 		})

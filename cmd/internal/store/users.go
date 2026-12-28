@@ -202,3 +202,15 @@ func (s *Store) DeleteAPIKey(ctx context.Context, id, userID string) error {
 	}
 	return nil
 }
+
+// UserActive reports whether the user exists and isn't disabled.
+func (s *Store) UserActive(userID string) (bool, error) {
+	var disabled int
+	err := s.db.QueryRow(
+		fmt.Sprintf(`SELECT COALESCE(disabled, 0) FROM users WHERE id = %s`, s.ph(1)), userID,
+	).Scan(&disabled)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil && disabled == 0, err
+}
