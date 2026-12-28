@@ -27,14 +27,37 @@ RUN syft dir:/app -o cyclonedx-json=/app/sbom.json
 # unavailable, e.g. inside an unprivileged container, and that always
 # fails) — build the real upstream userspace implementation from source
 # instead, so a plain `docker run` without the kernel module still works.
+#
+# Upstream pins old golang.org/x/crypto and x/net releases with known
+# critical vulnerabilities, so build it with their latest versions instead
+# of `go install …@latest`.
 FROM golang:1.26-alpine AS wireguard-go
-RUN CGO_ENABLED=0 go install golang.zx2c4.com/wireguard@latest && \
-    mv "$(go env GOPATH)/bin/wireguard" "$(go env GOPATH)/bin/wireguard-go"
+RUN set -eu; \
+    src="$(go mod download -json golang.zx2c4.com/wireguard@latest | sed -n 's/^\t"Dir": "\(.*\)",$/\1/p')"; \
+    cp -r "$src" /wireguard-go && chmod -R u+w /wireguard-go && cd /wireguard-go && \
+    go get golang.org/x/crypto@latest golang.org/x/net@latest golang.org/x/sys@latest && \
+    go mod tidy && \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /go/bin/wireguard-go .
 
-FROM alpine:3.21
-# docker-cli-compose (with docker-cli) runs Compose deployments against the
-# mounted Docker or Podman socket.
-RUN apk add --no-cache curl wireguard-tools iproute2 docker-cli-compose
+# Docker Compose runs Compose deployments against the mounted Docker or
+# Podman socket. Alpine's docker-cli-compose package is built with an older
+# Go and dependencies that carry critical vulnerabilities, so build Compose
+# from source with the current Go and up-to-date golang.org/x modules. The
+# standalone docker-compose binary needs no Docker CLI.
+FROM golang:1.26-alpine AS compose
+ARG COMPOSE_VERSION=v5.8.1
+RUN set -eu; \
+    src="$(go mod download -json github.com/docker/compose/v5@${COMPOSE_VERSION} | sed -n 's/^\t"Dir": "\(.*\)",$/\1/p')"; \
+    cp -r "$src" /compose && chmod -R u+w /compose && cd /compose && \
+    go get golang.org/x/net@latest golang.org/x/crypto@latest && \
+    go mod tidy && \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/docker/compose/v5/internal.Version=${COMPOSE_VERSION}" \
+      -o /go/bin/docker-compose ./cmd
+
+FROM alpine:3.23
+# apk upgrade picks up security fixes newer than the base image (e.g. zlib).
+RUN apk upgrade --no-cache && \
+    apk add --no-cache curl wireguard-tools iproute2
 WORKDIR /app
 # Keep data and secrets on the /data and /secrets volumes even when the
 # container is started without these set.
@@ -43,6 +66,7 @@ ENV DATA_DIR=/data \
 COPY --from=builder /app/scutum /app/scutum
 COPY --from=sbom /app/sbom.json /app/sbom.json
 COPY --from=wireguard-go /go/bin/wireguard-go /usr/local/bin/wireguard-go
+COPY --from=compose /go/bin/docker-compose /usr/local/bin/docker-compose
 LABEL org.opencontainers.image.title="Scutum" \
       org.opencontainers.image.description="Sovereign P2P infrastructure orchestration" \
       com.scutum.sbom="/app/sbom.json"
