@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+---
+
+## [0.2.0] — 2026-12-28
+
 ### Security
 - **A hub no longer accepts requests signed with its own proxy key as admin** (#129). Every Remote holds that key (it is part of every join token), so any Remote could call any hub API with admin rights. Only Remotes now trust signed requests, made with their hub's key; `POST /api/network/register-endpoint` checks the signature itself. Upgrade hubs promptly.
 - `POST /api/nodes` requires `nodes:admin` (#110). The operator role could register nodes, which were approved immediately when approval wasn't required.
