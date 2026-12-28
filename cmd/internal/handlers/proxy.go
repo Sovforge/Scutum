@@ -24,6 +24,19 @@ import (
 
 var proxyTLSConfig *tls.Config
 
+// isLocalHub reports whether this node is a hub. Set by SetIsHub.
+var isLocalHub func(context.Context) bool
+
+// SetIsHub tells the proxy how to recognise that this node is the hub, so
+// requests targeting the hub's own node record are served locally: a hub
+// doesn't accept requests signed with its own proxy key.
+func SetIsHub(f func(context.Context) bool) { isLocalHub = f }
+
+// targetsSelf reports whether node is this hub itself.
+func targetsSelf(ctx context.Context, node store.NodeRecord) bool {
+	return node.Type == "hub" && isLocalHub != nil && isLocalHub(ctx)
+}
+
 // SetProxyTLSConfig sets the TLS configuration used for outbound proxy requests
 // to peer nodes. Call once at startup before any requests are served.
 func SetProxyTLSConfig(cfg *tls.Config) { proxyTLSConfig = cfg }
@@ -52,6 +65,9 @@ func proxyToNode(w http.ResponseWriter, r *http.Request, body []byte, ns nodePro
 	if err != nil {
 		http.Error(w, "target node not found", http.StatusBadRequest)
 		return true
+	}
+	if targetsSelf(r.Context(), node) {
+		return false // the hub's own node: handle locally
 	}
 
 	host := normaliseAddress(node.Address)
@@ -147,6 +163,9 @@ func proxyWSToNode(w http.ResponseWriter, r *http.Request, ns nodeProxyStore, re
 	if err != nil {
 		http.Error(w, "target node not found", http.StatusBadRequest)
 		return true
+	}
+	if targetsSelf(r.Context(), node) {
+		return false // the hub's own node: handle locally
 	}
 
 	host := normaliseAddress(node.Address)

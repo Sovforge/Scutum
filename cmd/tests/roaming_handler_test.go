@@ -85,6 +85,9 @@ func newRoamingHandler(wgSvc *mockCapturingWG, es *mockEndpointStore) *handlers.
 	healer := sync.NewHealer(sync.HealerConfig{}, &sync.DefaultWGChecker{})
 	h := handlers.NewWireGuardHandler("wg0", wgSvc, healer, nil, nil)
 	h.SetEndpointStore(es)
+	// These tests cover IP handling; signature checks are in
+	// hub_signed_requests_test.go.
+	h.SetNodeRequestVerifier(func(*http.Request) bool { return true })
 	return h
 }
 
@@ -261,6 +264,7 @@ func TestHandleRegisterEndpoint_XForwardedFor(t *testing.T) {
 func TestHandleRegisterEndpoint_NoEndpointStore(t *testing.T) {
 	healer := sync.NewHealer(sync.HealerConfig{}, &sync.DefaultWGChecker{})
 	h := handlers.NewWireGuardHandler("wg0", &mockCapturingWG{}, healer, nil, nil)
+	h.SetNodeRequestVerifier(func(*http.Request) bool { return true })
 	// SetEndpointStore intentionally not called
 
 	body, _ := json.Marshal(map[string]interface{}{"public_key": "pubkey=", "listen_port": 51820})

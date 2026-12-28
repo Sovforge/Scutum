@@ -380,7 +380,9 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.WireGuard.HubHMACKey != "" {
+	// Only a Remote stores its hub's key: requests signed with it act as
+	// admin here, so a hub must never hold one.
+	if store.InstallType(req.InstallType) == store.InstallRemote && req.WireGuard.HubHMACKey != "" {
 		if keyBytes, err := jointoken.DecodeHMACKey(req.WireGuard.HubHMACKey); err == nil {
 			_ = h.store.SetSecret(r.Context(), "hub_hmac_key", keyBytes)
 		}

@@ -354,12 +354,15 @@ func main() {
 	}
 	handlers.SetProxyHMACKey(hmacKey)
 	handlers.SetProxyTLSConfig(meshTLSConfig)
-	// Remote nodes store the hub's HMAC key as "hub_hmac_key" during setup.
-	// Use it for verifying hub-proxied requests instead of the locally generated key.
+	handlers.SetIsHub(func(ctx context.Context) bool {
+		it, err := db.GetInstallType(ctx)
+		return err == nil && it == store.InstallHub
+	})
+	// Remote nodes store the hub's HMAC key as "hub_hmac_key" during setup and
+	// accept requests signed with it as coming from their hub. A hub must not
+	// accept its own key that way: every Remote holds it.
 	if hubKey, err := db.GetSecret(ctx, "hub_hmac_key"); err == nil && len(hubKey) > 0 {
 		auth.SetHubHMACKey(hubKey)
-	} else {
-		auth.SetHubHMACKey(hmacKey)
 	}
 	pusher := sync.NewPusher(sync.PushConfig{HMACKey: hmacKey})
 
@@ -730,7 +733,10 @@ func main() {
 
 	// WireGuard
 	apiMux.Handle("POST /network/peer", require("wireguard", "write", wgCtrl.HandleAddPeer))
-	apiMux.Handle("POST /network/register-endpoint", require("wireguard", "write", wgCtrl.HandleRegisterEndpoint))
+	// Called by Remotes, signed with this hub's proxy key; the handler checks
+	// the signature (it isn't a user session or API key).
+	wgCtrl.SetNodeRequestVerifier(func(r *http.Request) bool { return auth.VerifyRequestSignature(r, hmacKey) })
+	apiMux.Handle("POST /network/register-endpoint", rateLimitMW(http.HandlerFunc(wgCtrl.HandleRegisterEndpoint)))
 	apiMux.Handle("GET /network/status", require("wireguard", "read", wgCtrl.HandleGetStatus))
 	apiMux.Handle("GET /network/mesh-summary", require("wireguard", "read", wgCtrl.HandleMeshSummary))
 	apiMux.Handle("GET /network/peers", require("wireguard", "read", wgCtrl.HandlePeerStatus))

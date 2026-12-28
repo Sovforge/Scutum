@@ -44,6 +44,8 @@ type WireGuardHandler struct {
 	keyStore      wgKeyStore
 	peerStore     wgPeerStore
 	endpointStore wgEndpointStore
+	// verifyNode authenticates a Remote's signed request to this hub.
+	verifyNode func(*http.Request) bool
 }
 
 func NewWireGuardHandler(ifaceName string, wg wireguard.Service, healer *sync.Healer, ns wgNodeStore, ks wgKeyStore) *WireGuardHandler {
@@ -261,6 +263,14 @@ func (h *WireGuardHandler) SetEndpointStore(es wgEndpointStore) {
 	h.endpointStore = es
 }
 
+// SetNodeRequestVerifier sets how HandleRegisterEndpoint authenticates the
+// Remote calling it (its request is signed with the hub's proxy key). The
+// route is otherwise unauthenticated, so without a verifier it rejects
+// every request.
+func (h *WireGuardHandler) SetNodeRequestVerifier(verify func(*http.Request) bool) {
+	h.verifyNode = verify
+}
+
 // RegisterEndpointRequest is the body accepted by HandleRegisterEndpoint.
 type RegisterEndpointRequest struct {
 	PublicKey  string `json:"public_key"`
@@ -272,6 +282,10 @@ type RegisterEndpointRequest struct {
 // updates the wg_peers table, and immediately applies it to the WireGuard peer
 // config so reconnection happens without waiting for the next healer cycle.
 func (h *WireGuardHandler) HandleRegisterEndpoint(w http.ResponseWriter, r *http.Request) {
+	if h.verifyNode == nil || !h.verifyNode(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	var req RegisterEndpointRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
