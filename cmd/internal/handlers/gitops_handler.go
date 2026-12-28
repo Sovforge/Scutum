@@ -437,14 +437,27 @@ func (h *GitOpsHandler) syncSource(ctx context.Context, source store.GitOpsSourc
 	h.store.RecordGitOpsSync(ctx, event, result.CommitSHA, result.ContentHash) //nolint:errcheck
 }
 
+// gitopsProject is the Compose project a source's stack runs under. Without
+// one, Compose named every GitOps stack after the temp file's directory
+// ("tmp"), so two sources deployed into the same project. It's derived from
+// the source ID, so renaming a source doesn't start a second copy.
+func gitopsProject(source store.GitOpsSource) string {
+	id := strings.ToLower(strings.ReplaceAll(source.ID, "-", ""))
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	return "gitops-" + id
+}
+
 // apply deploys manifest either in-process on the hub (TargetNodeID empty)
 // or relayed to the target node over the HMAC-signed hub-to-node channel.
 func (h *GitOpsHandler) apply(ctx context.Context, source store.GitOpsSource, manifest []byte) (string, error) {
+	project := gitopsProject(source)
 	if source.TargetNodeID == "" {
 		if source.ManifestType == "kubernetes" {
 			return h.k8sCtrl.applyYAMLLocally(ctx, manifest)
 		}
-		return h.dockerCtrl.applyComposeLocally(ctx, manifest, "")
+		return h.dockerCtrl.applyComposeLocally(ctx, manifest, project)
 	}
 
 	node, err := h.store.GetNode(ctx, source.TargetNodeID)
@@ -455,9 +468,9 @@ func (h *GitOpsHandler) apply(ctx context.Context, source store.GitOpsSource, ma
 		if source.ManifestType == "kubernetes" {
 			return h.k8sCtrl.applyYAMLLocally(ctx, manifest)
 		}
-		return h.dockerCtrl.applyComposeLocally(ctx, manifest, "")
+		return h.dockerCtrl.applyComposeLocally(ctx, manifest, project)
 	}
-	path := "/api/docker/deploy-compose"
+	path := "/api/docker/deploy-compose?project=" + project
 	if source.ManifestType == "kubernetes" {
 		path = "/api/kubernetes/apply"
 	}
