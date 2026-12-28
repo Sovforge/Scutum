@@ -25,6 +25,8 @@ func (f fakeAuthStore) UserByAPIKey(keyHash string) (string, string, error) {
 	return claims.UserID, claims.Username, nil
 }
 
+func (f fakeAuthStore) UserActive(userID string) (bool, error) { return true, nil }
+
 func (f fakeAuthStore) UserHasPermission(userID, resource, action string) (bool, error) {
 	if f.err != nil {
 		return false, f.err

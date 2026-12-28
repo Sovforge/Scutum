@@ -54,6 +54,8 @@ func (f *fakeUserAuthStore) CreateAPIKey(ctx context.Context, id, userID, name, 
 	return nil
 }
 
+func (f *fakeUserAuthStore) UserActive(userID string) (bool, error) { return true, nil }
+
 func (f *fakeUserAuthStore) GetUserTOTP(ctx context.Context, userID string) (string, bool, error) {
 	return "", false, nil
 }

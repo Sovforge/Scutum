@@ -27,6 +27,7 @@ type authStore interface {
 	UseRecoveryCode(ctx context.Context, userID, codeHash string) error
 	CountRemainingRecoveryCodes(ctx context.Context, userID string) (int, error)
 	GetSystemSettings(ctx context.Context) (store.SystemSettings, error)
+	UserActive(userID string) (bool, error)
 }
 
 type AuthHandler struct {
@@ -133,6 +134,15 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil || !ok {
 		base := NewBaseHandler(nil)
 		base.Audit("LOGIN_FAILED", r, "username", req.Username, "reason", "invalid_password")
+		http.Error(w, "invalid credentials", http.StatusUnauthorized)
+		return
+	}
+
+	// A user disabled through SCIM keeps its password hash; refuse it here
+	// (the auth middleware would reject its token anyway).
+	if active, err := h.store.UserActive(id); err != nil || !active {
+		base := NewBaseHandler(nil)
+		base.Audit("LOGIN_FAILED", r, "username", req.Username, "reason", "account_disabled")
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}
