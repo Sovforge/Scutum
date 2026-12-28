@@ -652,13 +652,6 @@ func (s *Store) ListNodeStatsHistory(ctx context.Context, limit int) ([]NodeStat
 	return out, rows.Err()
 }
 
-// WalCheckpoint issues a WAL checkpoint on SQLite to ensure a consistent snapshot
-// before a backup copy. Safe to call on PostgreSQL/MySQL — it does nothing.
-func (s *Store) WalCheckpoint(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(FULL)`)
-	return err
-}
-
 // ── Alert rules ───────────────────────────────────────────────────────────────
 
 // AlertRule is a single alerting condition.

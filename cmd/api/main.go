@@ -81,7 +81,18 @@ func main() {
 	var dbConfig interface{}
 	dbURL := os.Getenv("DATABASE_URL")
 	dbKeyPath := filepath.Join(secretsDir, store.DBKeyFile)
+	sqlitePath := "" // the SQLite file in use, if any; backups read it
 	sqliteConfig := func(path string) interface{} {
+		sqlitePath = path
+		// A restore is staged by the API and applied here, before the
+		// database is opened: replacing the file under a running process
+		// doesn't work (it keeps writing to the old one, and the old WAL
+		// would be replayed onto the restored file).
+		if applied, err := store.ApplyPendingSQLiteRestore(path); err != nil {
+			logger.Fatal("applying the staged database restore failed", "error", err)
+		} else if applied {
+			logger.Warn("restored the database from the staged backup", "path", path)
+		}
 		key, err := sqliteEncryptionKey(ctx, kmsProvider, path, dbKeyPath)
 		if err != nil {
 			logger.Fatal("database encryption failed", "error", err)
@@ -1008,15 +1019,14 @@ func main() {
 
 	// Backup & restore
 	backupDriver := "sqlite"
-	backupSQLitePath := filepath.Join(dataDir, "scutum.db")
 	if strings.HasPrefix(dbURL, "postgres://") || strings.HasPrefix(dbURL, "postgresql://") {
 		backupDriver = "postgres"
-		backupSQLitePath = ""
 	} else if strings.HasPrefix(dbURL, "mysql://") {
 		backupDriver = "mysql"
-		backupSQLitePath = ""
 	}
-	backupCtrl := handlers.NewBackupHandler(db, dataDir, backupDriver, dbURL, backupSQLitePath)
+	// sqlitePath is the file actually opened (DATA_DIR/scutum.db or a
+	// DATABASE_URL path); empty for postgres/mysql and SQLite "file:" URIs.
+	backupCtrl := handlers.NewBackupHandler(db, dataDir, backupDriver, dbURL, sqlitePath)
 	apiMux.Handle("GET /admin/backups", require("admin", "admin", backupCtrl.HandleList))
 	apiMux.Handle("POST /admin/backups", require("admin", "admin", backupCtrl.HandleCreate))
 	apiMux.Handle("GET /admin/backups/{id}/download", require("admin", "admin", backupCtrl.HandleDownload))
