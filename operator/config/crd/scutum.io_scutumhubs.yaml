@@ -58,6 +58,7 @@ spec:
                   description: "Name of K8s Secret with keys username and password for hub API auth."
                 database:
                   type: object
+                  default: {}
                   properties:
                     existingSecret:
                       type: string
@@ -68,6 +69,7 @@ spec:
                       description: "Key within existingSecret that holds the database URL."
                 tls:
                   type: object
+                  default: {}
                   properties:
                     autoGenerate:
                       type: boolean
@@ -78,6 +80,7 @@ spec:
                       description: "Name of a kubernetes.io/tls Secret with tls.crt and tls.key."
                 wireGuard:
                   type: object
+                  default: {}
                   properties:
                     enabled:
                       type: boolean
@@ -88,6 +91,10 @@ spec:
                       format: int32
                       default: 51820
                       description: "UDP listen port for WireGuard."
+                    address:
+                      type: string
+                      default: "10.100.0.1/24"
+                      description: "The hub's mesh address in CIDR form; its network is the mesh's address range."
                     serviceType:
                       type: string
                       default: LoadBalancer
@@ -98,6 +105,7 @@ spec:
                       description: "Service type for the WireGuard endpoint."
                 storage:
                   type: object
+                  default: {}
                   properties:
                     dataSize:
                       type: string

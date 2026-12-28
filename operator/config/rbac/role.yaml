@@ -4,23 +4,44 @@ kind: ClusterRole
 metadata:
   name: scutum-operator
 rules:
-  # Core resources
+  # Everything the operator manages for a hub, plus everything it grants the
+  # hub's own ClusterRole (internal/controller/scutumhub_controller.go):
+  # Kubernetes only lets a ServiceAccount grant permissions it holds itself.
   - apiGroups: [""]
     resources:
-      - deployments
-      - statefulsets
+      - namespaces
+      - nodes
+      - pods
+      - pods/log
+      - pods/exec
       - services
+      - endpoints
       - configmaps
       - secrets
       - serviceaccounts
       - persistentvolumeclaims
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # Apps resources
   - apiGroups: ["apps"]
     resources:
       - deployments
       - statefulsets
+      - daemonsets
+      - replicasets
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["batch"]
+    resources:
+      - jobs
+      - cronjobs
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources:
+      - ingresses
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources:
+      - pods
+      - nodes
+    verbs: ["get", "list"]
   # RBAC — operator creates ClusterRoles/Bindings for the managed hubs
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources:

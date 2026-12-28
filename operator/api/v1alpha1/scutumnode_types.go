@@ -25,6 +25,7 @@ type ScutumNodeSpec struct {
 
 	// Storage configures persistent volumes for data and secrets.
 	// +optional
+	// +kubebuilder:default={}
 	Storage ScutumNodeStorage `json:"storage,omitempty"`
 
 	// Resources sets compute resource requirements for the node container.

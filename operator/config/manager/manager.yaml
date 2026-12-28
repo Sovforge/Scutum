@@ -1,0 +1,66 @@
+# The operator itself: its namespace, the ServiceAccount the ClusterRoleBinding
+# in ../rbac refers to, and the controller Deployment.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: scutum-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: scutum-operator
+  namespace: scutum-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scutum-operator
+  namespace: scutum-system
+  labels:
+    app.kubernetes.io/name: scutum-operator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: scutum-operator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: scutum-operator
+    spec:
+      serviceAccountName: scutum-operator
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: ghcr.io/sovforge/scutum-operator:latest
+          args:
+            - --health-probe-bind-address=:8081
+            - --metrics-bind-address=:8080
+          ports:
+            - name: metrics
+              containerPort: 8080
+            - name: probes
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+            initialDelaySeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
