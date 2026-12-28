@@ -13,11 +13,15 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"scutum/cmd/internal/store"
 )
 
 // BackupStore is the subset of the store needed by BackupHandler.
 type BackupStore interface {
-	WalCheckpoint(ctx context.Context) error
+	// SQLiteSnapshot runs fn while the SQLite file is complete and
+	// unchanging on disk.
+	SQLiteSnapshot(ctx context.Context, fn func() error) error
 }
 
 // BackupHandler manages on-demand database backups.
@@ -42,7 +46,7 @@ func NewBackupHandler(store BackupStore, dataDir, driver, dbURL, sqlitePath stri
 
 // BackupRecord describes a single backup file.
 type BackupRecord struct {
-	ID        string `json:"id"`        // filename (url-safe)
+	ID        string `json:"id"` // filename (url-safe)
 	Filename  string `json:"filename"`
 	Driver    string `json:"driver"`
 	SizeBytes int64  `json:"size_bytes"`
@@ -219,29 +223,45 @@ func (h *BackupHandler) HandleRestore(w http.ResponseWriter, r *http.Request) {
 
 func (h *BackupHandler) backupSQLite(ctx context.Context, dest string) error {
 	if h.sqlitePath == "" {
-		return fmt.Errorf("sqlite path not configured")
+		return fmt.Errorf("backups need the SQLite database to be a plain file path (DATA_DIR or a DATABASE_URL path)")
 	}
-	// WAL checkpoint before copy for a consistent snapshot
-	if h.store != nil {
-		_ = h.store.WalCheckpoint(ctx)
+	copyDB := func() error { return gzipFile(h.sqlitePath, dest) }
+	if h.store == nil {
+		return copyDB()
 	}
+	// Copied while the store holds the file still: a plain copy of a live
+	// WAL database can catch a half-finished checkpoint.
+	return h.store.SQLiteSnapshot(ctx, copyDB)
+}
 
-	src, err := os.Open(h.sqlitePath)
+// gzipFile writes a gzip of src to dest, removing dest if anything fails so
+// a broken backup is never listed.
+func gzipFile(src, dest string) (err error) {
+	in, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}
-	defer src.Close()
+	defer in.Close()
 
 	out, err := os.Create(dest)
 	if err != nil {
 		return fmt.Errorf("create backup file: %w", err)
 	}
-	defer out.Close()
+	defer func() {
+		if cerr := out.Close(); err == nil && cerr != nil {
+			err = fmt.Errorf("write backup file: %w", cerr)
+		}
+		if err != nil {
+			os.Remove(dest)
+		}
+	}()
 
 	gz := gzip.NewWriter(out)
-	defer gz.Close()
-
-	if _, err := io.Copy(gz, src); err != nil {
+	if _, err = io.Copy(gz, in); err != nil {
+		return fmt.Errorf("compress: %w", err)
+	}
+	// Close writes the gzip trailer; without it the backup is truncated.
+	if err = gz.Close(); err != nil {
 		return fmt.Errorf("compress: %w", err)
 	}
 	return nil
@@ -286,7 +306,15 @@ func (h *BackupHandler) backupMySQL(dest string) error {
 
 // ── Restore implementations ───────────────────────────────────────────────────
 
+// restoreSQLite stages the backup next to the database. It can't replace
+// the file in place: the running process keeps using the old one, and the
+// old WAL would be replayed onto the restored file. The staged file is
+// swapped in on the next start, before the database is opened (see
+// store.ApplyPendingSQLiteRestore).
 func (h *BackupHandler) restoreSQLite(src string) error {
+	if h.sqlitePath == "" {
+		return fmt.Errorf("restores need the SQLite database to be a plain file path (DATA_DIR or a DATABASE_URL path)")
+	}
 	f, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("open backup: %w", err)
@@ -299,19 +327,23 @@ func (h *BackupHandler) restoreSQLite(src string) error {
 	}
 	defer gz.Close()
 
-	out, err := os.Create(h.sqlitePath + ".restoring")
+	staged := h.sqlitePath + store.PendingRestoreSuffix
+	tmp := staged + ".tmp"
+	out, err := os.Create(tmp)
 	if err != nil {
 		return fmt.Errorf("create staging file: %w", err)
 	}
-	defer out.Close()
-
-	if _, err := io.Copy(out, gz); err != nil {
-		os.Remove(h.sqlitePath + ".restoring")
-		return fmt.Errorf("write staging file: %w", err)
+	// io.Copy reads to the end, so a truncated or corrupt backup fails here
+	// (gzip checks its trailer) instead of being staged.
+	_, err = io.Copy(out, gz)
+	if cerr := out.Close(); err == nil {
+		err = cerr
 	}
-	out.Close()
-
-	return os.Rename(h.sqlitePath+".restoring", h.sqlitePath)
+	if err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("decompress backup: %w", err)
+	}
+	return os.Rename(tmp, staged)
 }
 
 func (h *BackupHandler) restorePostgres(src string) error {
@@ -379,7 +411,7 @@ func driverFromFilename(name string) string {
 
 func restoreMessage(driver string) string {
 	if driver == "sqlite" {
-		return "Database file replaced. Restart Scutum to complete the restore."
+		return "Backup staged. Restart Scutum to complete the restore; changes made until then are discarded."
 	}
 	return "Database restored successfully."
 }

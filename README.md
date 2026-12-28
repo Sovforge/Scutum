@@ -576,6 +576,7 @@ Secrets (WireGuard keys, HMAC keys, OIDC client secrets, …) are always sealed 
 - An existing unencrypted database is converted on the first start with `DB_ENCRYPTION=true`. The original is kept next to it as `scutum.db.pre-encryption`; delete it once you've confirmed everything works.
 - Once `db.key` exists, encryption stays on even if `DB_ENCRYPTION` is unset, so the database never becomes unreadable by accident.
 - Backups (`/admin/backups`) copy the encrypted file as is. To restore one you need `db.key` **and** the KMS it was sealed with (for the default local KMS, `$SECRETS_DIR/master.key`). Back up `$SECRETS_DIR` separately from `$DATA_DIR`.
+- Restoring a SQLite backup (Settings → Backup, or `POST /admin/backups/{id}/restore`) stages it and applies it on the next start, before the database is opened. Changes made between the restore and the restart are discarded, and the replaced database is kept as `scutum.db.before-restore`.
 
 `DB_ENCRYPTION` applies to SQLite only. For PostgreSQL and MySQL, use the database server's own encryption at rest.
 
