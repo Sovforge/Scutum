@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,6 +148,14 @@ func (h *SetupHandler) HandleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
+	// Setup can outlast the server's 30s write timeout (WireGuard install,
+	// joining the hub). If the connection were cut, the wizard would only see
+	// a network error and never the reason.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Minute))
+	lw := &setupFailureLogger{ResponseWriter: w}
+	defer lw.log(r)
+	w = lw
+
 	if complete, err := h.store.IsSetupComplete(r.Context()); err != nil {
 		http.Error(w, "failed to check setup state", http.StatusInternalServerError)
 		return
@@ -221,6 +231,21 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 	if err := validateWireGuardConfig(req); err != nil {
 		http.Error(w, fmt.Sprintf("wireguard: %v", err), http.StatusBadRequest)
 		return
+	}
+
+	// A Remote must be able to resolve the hub's names before anything is
+	// changed: `wg set` retries an unresolvable endpoint for a long time.
+	if store.InstallType(req.InstallType) == store.InstallRemote {
+		hosts := []string{req.WireGuard.HubEndpoint, req.WireGuard.HubAPIAddress}
+		if joinTok != nil {
+			if u, err := url.Parse(joinTok.HubAPI); err == nil {
+				hosts = append(hosts, u.Host)
+			}
+		}
+		if err := checkHubHostsResolve(r.Context(), hosts); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 
 	// If WireGuard is unavailable, try to auto-install wireguard-go before
@@ -675,4 +700,74 @@ func buildTOML(cfg kms.Config) string {
 			cfg.Azure.VaultURL, cfg.Azure.KeyName, cfg.Azure.TenantID, cfg.Azure.ClientID, cfg.Azure.TokenFile)
 	}
 	return b.String()
+}
+
+// hubResolveTimeout bounds each hub name lookup during setup.
+var hubResolveTimeout = 5 * time.Second
+
+// checkHubHostsResolve checks that the host part of each host:port (or bare
+// host) resolves on this node. IP addresses and empty values are skipped.
+func checkHubHostsResolve(ctx context.Context, hostports []string) error {
+	seen := map[string]bool{}
+	for _, hp := range hostports {
+		if hp == "" {
+			continue
+		}
+		host := hp
+		if h, _, err := net.SplitHostPort(hp); err == nil {
+			host = h
+		}
+		if host == "" || seen[host] || net.ParseIP(host) != nil {
+			continue
+		}
+		seen[host] = true
+		lookupCtx, cancel := context.WithTimeout(ctx, hubResolveTimeout)
+		_, err := net.DefaultResolver.LookupHost(lookupCtx, host)
+		cancel()
+		if err != nil {
+			hint := "use the hub's IP address or a name this node's DNS can resolve"
+			if strings.HasSuffix(strings.ToLower(host), ".local") {
+				hint = ".local names need mDNS, which containers and many hosts don't have; " + hint
+			}
+			return fmt.Errorf("this node can't resolve the hub address %q (%s). If you used a join token, create a new one with the hub UI opened through an address this node can reach", host, hint)
+		}
+	}
+	return nil
+}
+
+// setupFailureLogger records the status of a setup response and logs the
+// reason when it fails, so a failure isn't visible only in the browser.
+// 500s are logged where they happen (handlerInternalErr).
+type setupFailureLogger struct {
+	http.ResponseWriter
+	status int
+	body   []byte
+}
+
+func (l *setupFailureLogger) WriteHeader(code int) {
+	if l.status == 0 {
+		l.status = code
+	}
+	l.ResponseWriter.WriteHeader(code)
+}
+
+func (l *setupFailureLogger) Write(b []byte) (int, error) {
+	if l.status == 0 {
+		l.status = http.StatusOK
+	}
+	if l.status >= 400 && len(l.body) < 512 {
+		l.body = append(l.body, b[:min(len(b), 512-len(l.body))]...)
+	}
+	return l.ResponseWriter.Write(b)
+}
+
+func (l *setupFailureLogger) Unwrap() http.ResponseWriter { return l.ResponseWriter }
+
+func (l *setupFailureLogger) log(r *http.Request) {
+	if l.status < 400 || l.status == http.StatusInternalServerError {
+		return
+	}
+	if lg := GetLogger(); lg != nil {
+		lg.Warn("setup failed", "status", l.status, "error", strings.TrimSpace(string(l.body)), "path", r.URL.Path)
+	}
 }

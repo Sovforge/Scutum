@@ -77,6 +77,25 @@ type createJoinTokenResponse struct {
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Address   string    `json:"address"`
+	// Warning is set when the hub address in the token is one Remotes often
+	// can't resolve.
+	Warning string `json:"warning,omitempty"`
+}
+
+// hubAddressWarning explains why a token's hub host may not work on a Remote,
+// or returns "" when it is an IP address or a fully qualified name.
+func hubAddressWarning(host string) string {
+	if net.ParseIP(host) != nil {
+		return ""
+	}
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	switch {
+	case strings.HasSuffix(h, ".local"):
+		return fmt.Sprintf("This token uses the hub address %q. .local names are resolved with mDNS, which containers and many Linux hosts don't support, so a Remote may not be able to join. If it fails, open the hub UI through its IP address and create a new token there.", host)
+	case !strings.Contains(h, "."):
+		return fmt.Sprintf("This token uses the hub address %q, a name without a domain. A Remote can only join if its DNS resolves that name. If it fails, open the hub UI through its IP address or full domain name and create a new token there.", host)
+	}
+	return ""
 }
 
 // HandleCreateToken is POST /nodes/join-tokens.
@@ -195,7 +214,8 @@ func (h *JoinHandler) HandleCreateToken(w http.ResponseWriter, r *http.Request) 
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(createJoinTokenResponse{Token: encoded, ExpiresAt: expires, Address: address})
+	json.NewEncoder(w).Encode(createJoinTokenResponse{Token: encoded, ExpiresAt: expires, Address: address,
+		Warning: hubAddressWarning(hubURL.Hostname())})
 }
 
 // HandleJoin is POST /nodes/join. It is public: the token secret is the

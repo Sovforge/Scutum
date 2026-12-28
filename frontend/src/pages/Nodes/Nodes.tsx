@@ -154,14 +154,17 @@ function Nodes() {
   const [joinTokenExpires, setJoinTokenExpires] = useState('')
   const [joinTokenAddress, setJoinTokenAddress] = useState('')
   const [joinTokenError, setJoinTokenError] = useState('')
+  const [joinTokenWarning, setJoinTokenWarning] = useState('')
   const [joinTokenBusy, setJoinTokenBusy] = useState(false)
 
   async function generateJoinToken() {
     setJoinTokenError('')
+    setJoinTokenWarning('')
     setJoinTokenBusy(true)
     try {
       const res = await createJoinToken(window.location.origin)
       setJoinToken(res.token)
+      setJoinTokenWarning(res.warning ?? '')
       setJoinTokenExpires(new Date(res.expires_at).toLocaleString())
       setJoinTokenAddress(res.address)
     } catch (e2) {
@@ -516,6 +519,7 @@ function Nodes() {
                     </div>
                   </>
                 )}
+                {joinToken && joinTokenWarning && <Callout variant="warning">{joinTokenWarning}</Callout>}
                 {joinTokenError && <Callout variant="danger">{joinTokenError}</Callout>}
               </div>
 
