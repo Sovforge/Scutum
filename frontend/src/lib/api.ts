@@ -238,6 +238,8 @@ export interface JoinTokenResponse {
   token: string
   expires_at: string
   address: string
+  // Set when the hub address in the token is one Remotes often can't resolve.
+  warning?: string
 }
 
 // hub_url is how Remotes reach this hub, normally window.location.origin.

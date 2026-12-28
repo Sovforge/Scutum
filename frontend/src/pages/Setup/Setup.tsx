@@ -317,7 +317,15 @@ function Setup() {
       }
       applySuccess(res)
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Setup failed. Please try again.')
+      if (e instanceof ApiError) {
+        setError(e.message)
+      } else if (e instanceof TypeError) {
+        // fetch rejects with a TypeError when the connection fails or drops,
+        // so the server's reason never arrived.
+        setError('Lost the connection to the server during setup, so it could not report what went wrong. Check the server logs, then try again.')
+      } else {
+        setError('Setup failed. Please try again.')
+      }
     } finally {
       setSubmitting(false)
       setRestarting(false)
