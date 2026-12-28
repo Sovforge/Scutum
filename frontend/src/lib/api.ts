@@ -545,6 +545,73 @@ export function deployCompose(yaml: string, nodeId?: string): Promise<{ output?:
   )
 }
 
+// ── Workload placement (hub only) ────────────────────────────────────────
+// Mirrors cmd/internal/handlers/placement.go.
+export interface PlacementSpec {
+  replicas?: number
+  node_types?: string[]
+  groups?: string[]
+  require_labels?: Record<string, string>
+  prefer_labels?: Record<string, string>
+  min_free_cpu_percent?: number
+  min_free_memory_percent?: number
+  affinity?: string[]
+  anti_affinity?: string[]
+}
+
+export interface PlacementCandidate {
+  node_id: string
+  node_name: string
+  node_type: string
+  status: 'selected' | 'eligible' | 'skipped'
+  score: number
+  reasons?: string[]
+  free_cpu_percent?: number
+  free_memory_percent?: number
+  workloads?: string[]
+}
+
+export interface PlacedDeployResponse {
+  placement: {
+    workload: string
+    dry_run: boolean
+    selected: number
+    replicas: number
+    candidates: PlacementCandidate[]
+  }
+  deployments?: { node_id: string; node_name: string; ok: boolean; output?: string; error?: string }[]
+}
+
+export interface PlacedDeployRequest {
+  name: string
+  compose?: string
+  placement: PlacementSpec
+}
+
+// 409 (no node matched) and 502 (a node's deploy failed) still carry the
+// placement result, so they resolve with it instead of throwing. Placement
+// is evaluated on the hub, so the topbar's node selection isn't sent.
+async function placedRequest(path: string, payload: PlacedDeployRequest): Promise<{ status: number; body: PlacedDeployResponse }> {
+  const res = await fetch(`${BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(payload),
+  })
+  const text = await res.text()
+  if (res.ok || res.status === 409 || res.status === 502) {
+    return { status: res.status, body: JSON.parse(text) as PlacedDeployResponse }
+  }
+  throw new ApiError(res.status, text.trim() || res.statusText)
+}
+
+export function dryRunPlacement(payload: PlacedDeployRequest) {
+  return placedRequest('/docker/placement/dry-run', payload)
+}
+
+export function deployPlaced(payload: PlacedDeployRequest) {
+  return placedRequest('/docker/deploy-compose', payload)
+}
+
 // ── Docker images ────────────────────────────────────────────────────────
 export interface DockerImage {
   Id: string
@@ -1589,4 +1656,31 @@ export function createToken(name: string, expiresAt?: string): Promise<{ id: str
 
 export function deleteToken(id: string): Promise<void> {
   return del(`/auth/tokens/${id}`)
+}
+
+// ── Ansible dynamic inventory (Settings → Ansible) ────────────────────
+export interface AnsibleGroup {
+  hosts?: string[]
+  children?: string[]
+}
+
+export type AnsibleInventory = {
+  _meta: { hostvars: Record<string, Record<string, unknown>> }
+} & Record<string, AnsibleGroup | { hostvars: Record<string, Record<string, unknown>> }>
+
+export function getAnsibleInventory(): Promise<AnsibleInventory> {
+  return get('/ansible/inventory')
+}
+
+// The script endpoint needs the session's auth header, so it can't be a
+// plain link: fetch it and hand the browser a blob to save.
+export async function downloadAnsibleInventoryScript(): Promise<void> {
+  const res = await fetch(`${BASE}/ansible/inventory.py`, { headers: authHeaders() })
+  if (!res.ok) throw new ApiError(res.status, (await res.text()).trim() || res.statusText)
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'scutum_inventory.py'
+  a.click()
+  URL.revokeObjectURL(url)
 }

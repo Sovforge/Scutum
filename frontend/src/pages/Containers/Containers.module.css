@@ -102,6 +102,7 @@
 .deployActions {
   display: flex;
   justify-content: flex-end;
+  gap: 0.6rem;
 }
 
 /* Native file input sits invisibly over the styled label so the whole

@@ -444,7 +444,7 @@ func (h *GitOpsHandler) apply(ctx context.Context, source store.GitOpsSource, ma
 		if source.ManifestType == "kubernetes" {
 			return h.k8sCtrl.applyYAMLLocally(ctx, manifest)
 		}
-		return h.dockerCtrl.applyComposeLocally(ctx, manifest)
+		return h.dockerCtrl.applyComposeLocally(ctx, manifest, "")
 	}
 
 	node, err := h.store.GetNode(ctx, source.TargetNodeID)

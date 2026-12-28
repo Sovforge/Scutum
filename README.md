@@ -38,6 +38,7 @@
 - [🛡️ The Scutum Advantage](#the-sovereign-advantage)
 - [🔗 Hub Federation](#hub-federation)
 - [🏷️ Node Groups and Labels](#node-groups-and-labels)
+- [🅰️ Ansible Inventory](#ansible-inventory)
 - [📋 CRA Compliance Report](#cra-compliance-report)
 - [🔔 Webhook Notifications](#webhook-notifications)
 - [🔗 SCIM 2.0 Provisioning](#scim-20-provisioning)
@@ -461,6 +462,44 @@ Cloud-managed services offer convenience but introduce vendor lock-in, reliance 
 ### Multi-Runtime Workload Deployment
 Scutum supports deploying declarative stacks using a **GitOps workflow**. Simply point the control plane to your repository, and the agents will reconcile the state of your **Docker** (Compose-style) and **Kubernetes** (Pod/Manifest) workloads directly through the mesh.
 
+### Workload Placement
+
+Instead of picking a node for every Compose deployment, give the hub a **placement policy** and let it choose. In the UI: **Containers → Deploy → Placement policy**. Via the API: send JSON to `POST /api/docker/deploy-compose`.
+
+```json
+{
+  "name": "web",
+  "compose": "services:\n  web:\n    image: nginx\n",
+  "placement": {
+    "replicas": 2,
+    "require_labels": { "region": "eu" },
+    "prefer_labels": { "gpu": "true" },
+    "node_types": ["remote"],
+    "groups": ["edge"],
+    "min_free_cpu_percent": 20,
+    "min_free_memory_percent": 20,
+    "anti_affinity": ["db"]
+  }
+}
+```
+
+| Rule | Effect |
+| :--- | :--- |
+| `require_labels` | The node must have every label with exactly this value |
+| `prefer_labels` | Each matching label raises the node's score |
+| `node_types`, `groups` | Only these node types, or members of these node groups (by name or ID) |
+| `min_free_cpu_percent`, `min_free_memory_percent` | Skip nodes with less free capacity, measured when the policy is evaluated |
+| `affinity` | Only nodes already running at least one of these workloads |
+| `anti_affinity` | Never on nodes running any of these workloads |
+| `replicas` | How many nodes to deploy to, one copy each (default 1) |
+
+- **Workload name:** `name` is the workload's name and its Compose project name, which is how affinity rules recognise it on a node.
+- **Selection:** among the nodes that match, the hub deploys to the highest-scoring ones. Preferred labels and free capacity count, and a redeploy prefers nodes that already run the workload. Pending and unreachable nodes are skipped.
+- **Dry run:** `POST /api/docker/placement/dry-run` takes the same JSON and returns every node as `selected`, `eligible` or `skipped`, with reasons, without deploying.
+- **History:** `GET /api/docker/placement/history?workload=web` lists past placements, both deploys and dry runs.
+
+Placement runs on the hub. A raw YAML body to `/docker/deploy-compose` still deploys to one node, as before, and accepts `?project=<name>` to set the Compose project name.
+
 ---
 
 ### Running Outside Docker (Advanced)
@@ -615,6 +654,26 @@ curl -X POST /api/groups/<group-id>/members -d '{"node_id":"<node-id>"}'
 
 # List nodes in a group
 curl /api/groups/<group-id>/nodes
+```
+
+---
+
+## 🅰️ Ansible Inventory
+
+Run your own Ansible playbooks against Scutum-managed nodes, with Scutum as the inventory instead of a hand-maintained `hosts` file. **Scutum does not run playbooks itself:** it only serves the inventory, and Ansible runs on your own control node over your own SSH setup.
+
+- **Endpoint:** `GET /api/ansible/inventory` returns standard dynamic-inventory JSON, with groups plus `_meta.hostvars`. It accepts an API key in `X-API-Key` and needs `nodes:read`.
+- **Hosts** are approved nodes. `ansible_host` is the node's **mesh (WireGuard) IP**, never a public address, so the machine running Ansible must be on the mesh.
+- **Groups:** `scutum_hubs` and `scutum_remotes` by node type, one per node group (e.g. `edge_devices`), and one per label as `key_value` (e.g. `region_eu`).
+- **Host vars:** every label becomes a host var. Labels named `ansible_*`, such as `ansible_user` or `ansible_port`, set how Ansible connects.
+
+**Settings → Ansible** shows the endpoint and the current inventory, creates an API key, and offers the `scutum_inventory.py` script for download (also at `GET /api/ansible/inventory.py`):
+
+```bash
+export SCUTUM_API_KEY=<your API key>
+export SCUTUM_INSECURE=1   # only for a self-signed hub certificate (or set SCUTUM_CA_FILE)
+ansible-inventory -i scutum_inventory.py --graph
+ansible-playbook -i scutum_inventory.py site.yml
 ```
 
 ---
@@ -814,6 +873,8 @@ All endpoints are served under `/api/`. Requests to authenticated routes require
 | `POST` | `/auth/login` | — | Obtain a JWT session token |
 | `GET` | `/auth/me` | ✓ | Current user profile |
 | `GET` | `/nodes` | ✓ | List registered mesh nodes |
+| `GET` | `/ansible/inventory` | ✓ (API key) | Ansible dynamic inventory (`nodes:read`) |
+| `GET` | `/ansible/inventory.py` | ✓ | Ansible dynamic-inventory script |
 | `POST` | `/nodes` | ✓ admin | Enroll a new node |
 | `POST` | `/nodes/join-tokens` | ✓ admin | Create a one-time join token for a new Remote |
 | `POST` | `/nodes/join` | token | Redeem a join token (called by the Remote's setup wizard) |
@@ -823,7 +884,9 @@ All endpoints are served under `/api/`. Requests to authenticated routes require
 | `GET` | `/docker/engine` | ✓ | Container engine (Docker or Podman), its version and the negotiated API version |
 | `GET` | `/docker/containers` | ✓ | List containers on the target node |
 | `POST` | `/docker/deploy` | ✓ | Deploy a container image |
-| `POST` | `/docker/deploy-compose` | ✓ | Deploy a Compose stack |
+| `POST` | `/docker/deploy-compose` | ✓ | Deploy a Compose stack (YAML to one node, or JSON with a placement policy) |
+| `POST` | `/docker/placement/dry-run` | ✓ | Evaluate a placement policy without deploying |
+| `GET` | `/docker/placement/history` | ✓ | Placement decisions per workload |
 | `GET` | `/docker/containers/{id}/terminal` | ✓ | Open a WebSocket terminal into a container |
 | `GET` | `/kubernetes/summary` | ✓ | Cluster resource summary |
 | `GET` | `/kubernetes/pods` | ✓ | List pods across all namespaces |

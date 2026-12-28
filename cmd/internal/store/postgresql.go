@@ -354,6 +354,16 @@ CREATE TABLE IF NOT EXISTS node_labels (
 	PRIMARY KEY (node_id, label_key)
 );
 
+CREATE TABLE IF NOT EXISTS placement_history (
+	id         TEXT PRIMARY KEY,
+	workload   TEXT NOT NULL,
+	dry_run    BOOLEAN NOT NULL DEFAULT FALSE,
+	spec       TEXT NOT NULL,
+	result     TEXT NOT NULL,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_placement_history_workload ON placement_history(workload, created_at);
+
 CREATE TABLE IF NOT EXISTS node_groups (
 	id          TEXT PRIMARY KEY,
 	name        TEXT NOT NULL UNIQUE,
