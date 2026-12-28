@@ -823,6 +823,10 @@ func main() {
 	apiMux.Handle("DELETE /federation/peers/{id}", require("admin", "admin", federationCtrl.HandleDelete))
 
 	// Node groups and labels
+	// Ansible dynamic inventory (read-only; Scutum never runs playbooks).
+	ansibleCtrl := handlers.NewAnsibleHandler(db)
+	apiMux.Handle("GET /ansible/inventory", require("nodes", "read", ansibleCtrl.HandleInventory))
+	apiMux.Handle("GET /ansible/inventory.py", require("nodes", "read", ansibleCtrl.HandleInventoryScript))
 	apiMux.Handle("GET /nodes/{id}/labels", require("nodes", "read", nodeGroupsCtrl.HandleGetLabels))
 	apiMux.Handle("PUT /nodes/{id}/labels", require("nodes", "write", nodeGroupsCtrl.HandleSetLabels))
 	apiMux.Handle("GET /groups", require("nodes", "read", nodeGroupsCtrl.HandleListGroups))

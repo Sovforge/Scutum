@@ -1590,3 +1590,30 @@ export function createToken(name: string, expiresAt?: string): Promise<{ id: str
 export function deleteToken(id: string): Promise<void> {
   return del(`/auth/tokens/${id}`)
 }
+
+// ── Ansible dynamic inventory (Settings → Ansible) ────────────────────
+export interface AnsibleGroup {
+  hosts?: string[]
+  children?: string[]
+}
+
+export type AnsibleInventory = {
+  _meta: { hostvars: Record<string, Record<string, unknown>> }
+} & Record<string, AnsibleGroup | { hostvars: Record<string, Record<string, unknown>> }>
+
+export function getAnsibleInventory(): Promise<AnsibleInventory> {
+  return get('/ansible/inventory')
+}
+
+// The script endpoint needs the session's auth header, so it can't be a
+// plain link: fetch it and hand the browser a blob to save.
+export async function downloadAnsibleInventoryScript(): Promise<void> {
+  const res = await fetch(`${BASE}/ansible/inventory.py`, { headers: authHeaders() })
+  if (!res.ok) throw new ApiError(res.status, (await res.text()).trim() || res.statusText)
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'scutum_inventory.py'
+  a.click()
+  URL.revokeObjectURL(url)
+}
