@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -27,6 +28,7 @@ type NodeRecord struct {
 	Type      string `json:"type"`
 	Address   string `json:"address"`
 	PublicKey string `json:"public_key"`
+	Status    string `json:"status"`
 }
 
 // BootstrapInfo is the response from GET /api/operator/bootstrap.
@@ -192,4 +194,118 @@ func (c *Client) post(ctx context.Context, url, token string, body []byte) (*htt
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	return c.http.Do(req)
+}
+
+// SetupComplete reports whether the hub's first-run setup has been done
+// (GET /api/setup/status).
+func (c *Client) SetupComplete(ctx context.Context, apiBase string) (bool, error) {
+	resp, err := c.get(ctx, apiBase+"/api/setup/status", "")
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("setup status: %s", resp.Status)
+	}
+	var st struct {
+		Complete bool `json:"complete"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		return false, err
+	}
+	return st.Complete, nil
+}
+
+// HubSetup is what the operator needs to run a hub's first-run setup.
+type HubSetup struct {
+	AdminUsername string
+	AdminPassword string
+	MeshAddress   string // e.g. 10.100.0.1/24
+	ListenPort    int32
+}
+
+// Setup runs the hub's first-run setup (POST /api/setup) with a local KMS
+// and returns the recovery shares. They are only ever returned here.
+func (c *Client) Setup(ctx context.Context, apiBase string, s HubSetup) ([]string, error) {
+	body, err := json.Marshal(map[string]any{
+		"install_type": "hub",
+		"kms":          map[string]any{"provider": "local", "local": map[string]any{"key_file": "/secrets/kms.key"}},
+		"wireguard":    map[string]any{"listen_port": s.ListenPort, "address": s.MeshAddress},
+		"admin":        map[string]any{"username": s.AdminUsername, "password": s.AdminPassword},
+		"recovery":     map[string]any{"n_shares": 3, "threshold": 2},
+	})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.post(ctx, apiBase+"/api/setup", "", body)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return nil, fmt.Errorf("setup: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+	}
+	var out struct {
+		RecoveryShares []string `json:"recovery_shares"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.RecoveryShares, nil
+}
+
+// CreateJoinToken creates a one-time join token for a new Remote
+// (POST /api/nodes/join-tokens). hubURL is the https:// address the Remote
+// reaches the hub's API at; its host also becomes the WireGuard endpoint.
+func (c *Client) CreateJoinToken(ctx context.Context, apiBase, token, hubURL string) (string, error) {
+	body, _ := json.Marshal(map[string]string{"hub_url": hubURL})
+	resp, err := c.post(ctx, apiBase+"/api/nodes/join-tokens", token, body)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return "", fmt.Errorf("create join token: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+	}
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", err
+	}
+	return out.Token, nil
+}
+
+// SetupRemote runs a Remote's first-run setup with a join token and returns
+// the node ID the hub gave it and its recovery shares.
+func (c *Client) SetupRemote(ctx context.Context, edgeBase, joinToken, adminUser, adminPass string) (nodeID string, shares []string, err error) {
+	body, _ := json.Marshal(map[string]any{
+		"install_type": "remote",
+		"join_token":   joinToken,
+		"kms":          map[string]any{"provider": "local", "local": map[string]any{"key_file": "/secrets/kms.key"}},
+		"wireguard":    map[string]any{},
+		"admin":        map[string]any{"username": adminUser, "password": adminPass},
+		"recovery":     map[string]any{"n_shares": 3, "threshold": 2},
+	})
+	resp, err := c.post(ctx, edgeBase+"/api/setup", "", body)
+	if err != nil {
+		return "", nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return "", nil, fmt.Errorf("remote setup: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+	}
+	var out struct {
+		RecoveryShares []string `json:"recovery_shares"`
+		Join           struct {
+			NodeID string `json:"node_id"`
+		} `json:"join"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", nil, err
+	}
+	return out.Join.NodeID, out.RecoveryShares, nil
 }

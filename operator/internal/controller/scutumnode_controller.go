@@ -2,11 +2,9 @@ package controller
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -69,7 +67,7 @@ func (r *ScutumNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	// 2. Enrollment phase — only when NodeID is not yet known
-	if node.Status.NodeID == "" {
+	if node.Status.Phase == "" || node.Status.Phase == "Error" && node.Status.NodeID == "" {
 		result, err := r.enroll(ctx, node, hub)
 		if err != nil {
 			return r.setNodeError(ctx, node, "Enrollment", err)
@@ -158,202 +156,149 @@ func (r *ScutumNodeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *ScutumNodeReconciler) enroll(ctx context.Context, node *scutumv1alpha1.ScutumNode, hub *scutumv1alpha1.ScutumHub) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
-	// Read admin credentials from hub.Spec.AdminSecret (in hub's namespace)
-	adminSecret := &corev1.Secret{}
-	if err := r.Get(ctx, types.NamespacedName{
-		Name:      hub.Spec.AdminSecret,
-		Namespace: hub.Namespace,
-	}, adminSecret); err != nil {
-		return ctrl.Result{}, fmt.Errorf("get admin secret %s: %w", hub.Spec.AdminSecret, err)
-	}
-	username := string(adminSecret.Data["username"])
-	password := string(adminSecret.Data["password"])
-	if username == "" || password == "" {
-		return ctrl.Result{}, fmt.Errorf("admin secret %s missing username or password keys", hub.Spec.AdminSecret)
+	// A one-time join token is created once and kept in the bootstrap
+	// Secret until the edge has used it.
+	secretName := node.Name + "-bootstrap"
+	existing := &corev1.Secret{}
+	if err := r.Get(ctx, types.NamespacedName{Name: secretName, Namespace: node.Namespace}, existing); err == nil && len(existing.Data["join_token"]) > 0 {
+		return r.setPhase(ctx, node, "Enrolling")
 	}
 
+	username, password, err := r.hubAdminCreds(ctx, hub)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	hubClient := hubclient.New(true) // always skip verify for operator-internal calls
 	apiBase := hub.Status.APIEndpoint
-
-	// Login
 	token, err := hubClient.Login(ctx, apiBase, username, password)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("hub login: %w", err)
 	}
-
-	// Check if node already exists (idempotent re-enrollment)
-	existingNodes, err := hubClient.GetNodes(ctx, apiBase, token)
+	joinToken, err := hubClient.CreateJoinToken(ctx, apiBase, token, apiBase)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("get nodes: %w", err)
-	}
-	nodeID := ""
-	for _, n := range existingNodes {
-		if n.Name == node.Spec.NodeName {
-			nodeID = n.ID
-			logger.Info("found existing hub node, reusing", "nodeID", nodeID)
-			break
-		}
+		return ctrl.Result{}, err
 	}
 
-	if nodeID == "" {
-		meshAddr := node.Spec.MeshAddress
-		if meshAddr == "" {
-			meshAddr = "pending"
-		}
-		nodeType := node.Spec.NodeType
-		if nodeType == "" {
-			nodeType = "remote"
-		}
-		created, err := hubClient.CreateNode(ctx, apiBase, token, hubclient.CreateNodeRequest{
-			Name:      node.Spec.NodeName,
-			Type:      nodeType,
-			Address:   meshAddr,
-			PublicKey: "pending",
-		})
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("create node: %w", err)
-		}
-		nodeID = created.ID
-		logger.Info("registered new hub node", "nodeID", nodeID)
-	}
-
-	// Generate random 32-byte edge sync token
-	tokenBytes := make([]byte, 32)
-	if _, err := rand.Read(tokenBytes); err != nil {
-		return ctrl.Result{}, fmt.Errorf("generate edge token: %w", err)
-	}
-	edgeToken := hex.EncodeToString(tokenBytes)
-
-	// RegisterEdge — sync URL is empty; the operator doesn't know the edge URL yet
-	if err := hubClient.RegisterEdge(ctx, apiBase, token, nodeID, "", edgeToken); err != nil {
-		return ctrl.Result{}, fmt.Errorf("register edge: %w", err)
-	}
-
-	// GetBootstrap
-	bootstrap, err := hubClient.GetBootstrap(ctx, apiBase, token)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("get bootstrap: %w", err)
-	}
-
-	tlsSkipVerify := "true"
-	if !node.Spec.TLSSkipVerify {
-		tlsSkipVerify = "false"
-	}
-
-	// Create bootstrap secret
-	secretName := node.Name + "-bootstrap"
-	bootstrapSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: node.Namespace,
-		},
-	}
+	bootstrapSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: node.Namespace}}
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, bootstrapSecret, func() error {
 		bootstrapSecret.StringData = map[string]string{
-			"hub_api_base":        apiBase,
-			"hub_wg_public_key":   bootstrap.HubWGPublicKey,
-			"hub_wg_port":         fmt.Sprintf("%d", bootstrap.HubWGPort),
-			"hub_hmac_key":        bootstrap.HubHMACKey,
-			"hub_mesh_cidr":       bootstrap.HubMeshCIDR,
-			"hub_tls_skip_verify": tlsSkipVerify,
-			"edge_sync_token":     edgeToken,
+			"hub_api_base": apiBase,
+			"join_token":   joinToken,
 		}
 		return controllerutil.SetControllerReference(node, bootstrapSecret, r.Scheme)
 	})
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("create bootstrap secret: %w", err)
 	}
-
-	// Update status
-	patch := client.MergeFrom(node.DeepCopy())
-	node.Status.NodeID = nodeID
-	node.Status.Phase = "Enrolling"
-	if err := r.Status().Patch(ctx, node, patch); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	return ctrl.Result{}, nil
+	logger.Info("created join token for edge", "node", node.Spec.NodeName)
+	return r.setPhase(ctx, node, "Enrolling")
 }
 
-// setupEdgeNode calls POST /api/setup on the edge node to configure it.
+func (r *ScutumNodeReconciler) setPhase(ctx context.Context, node *scutumv1alpha1.ScutumNode, phase string) (ctrl.Result, error) {
+	if node.Status.Phase == phase {
+		return ctrl.Result{}, nil
+	}
+	patch := client.MergeFrom(node.DeepCopy())
+	node.Status.Phase = phase
+	return ctrl.Result{}, r.Status().Patch(ctx, node, patch)
+}
+
+// hubAdminCreds reads the username and password from the hub's AdminSecret.
+func (r *ScutumNodeReconciler) hubAdminCreds(ctx context.Context, hub *scutumv1alpha1.ScutumHub) (string, string, error) {
+	sec := &corev1.Secret{}
+	if err := r.Get(ctx, types.NamespacedName{Name: hub.Spec.AdminSecret, Namespace: hub.Namespace}, sec); err != nil {
+		return "", "", fmt.Errorf("get admin secret %s: %w", hub.Spec.AdminSecret, err)
+	}
+	u, p := string(sec.Data["username"]), string(sec.Data["password"])
+	if u == "" || p == "" {
+		return "", "", fmt.Errorf("admin secret %s missing username or password keys", hub.Spec.AdminSecret)
+	}
+	return u, p, nil
+}
+
+// setupEdgeNode runs the edge's first-run setup with its join token: the
+// edge enrolls itself with the hub (WireGuard keys, mesh address, HMAC key
+// all come from the token exchange). Its recovery shares are stored in
+// "<node>-recovery-shares", with no owner reference so deleting the
+// ScutumNode keeps them.
 func (r *ScutumNodeReconciler) setupEdgeNode(ctx context.Context, node *scutumv1alpha1.ScutumNode, hub *scutumv1alpha1.ScutumHub) error {
 	logger := log.FromContext(ctx)
 
-	// Read bootstrap secret
-	secretName := node.Name + "-bootstrap"
 	bootstrapSecret := &corev1.Secret{}
-	if err := r.Get(ctx, types.NamespacedName{Name: secretName, Namespace: node.Namespace}, bootstrapSecret); err != nil {
+	if err := r.Get(ctx, types.NamespacedName{Name: node.Name + "-bootstrap", Namespace: node.Namespace}, bootstrapSecret); err != nil {
 		return fmt.Errorf("get bootstrap secret: %w", err)
 	}
+	joinToken := string(bootstrapSecret.Data["join_token"])
 
-	hubAPIBase := string(bootstrapSecret.Data["hub_api_base"])
-	hubWGPublicKey := string(bootstrapSecret.Data["hub_wg_public_key"])
-	hubHMACKey := string(bootstrapSecret.Data["hub_hmac_key"])
-	hubMeshCIDR := string(bootstrapSecret.Data["hub_mesh_cidr"])
-	hubWGEndpoint := hub.Status.WireGuardEndpoint
-
-	if hubWGEndpoint == "" {
-		return fmt.Errorf("hub WireGuard endpoint not yet assigned")
-	}
-
-	// Edge node service URL — use the in-cluster headless pod DNS
-	edgeSvcName := node.Name
-	edgeURL := fmt.Sprintf("http://%s-0.%s.%s.svc.cluster.local:8080",
-		node.Name, edgeSvcName, node.Namespace)
-
-	// First check: is the edge node's API up?
+	edgeURL := r.edgeURL(node)
 	if !r.isEdgeHealthy(ctx, edgeURL) {
 		logger.Info("edge node API not yet healthy, will retry", "url", edgeURL)
 		return fmt.Errorf("edge API not ready")
 	}
-
-	// Check if setup is already done
 	if r.isEdgeSetupDone(ctx, edgeURL) {
-		logger.Info("edge node setup already complete")
-		patch := client.MergeFrom(node.DeepCopy())
-		node.Status.Phase = "Configuring"
-		_ = r.Status().Patch(ctx, node, patch)
-		return nil
+		_, err := r.setPhase(ctx, node, "Configuring")
+		return err
 	}
 
-	nodeType := node.Spec.NodeType
-	if nodeType == "" {
-		nodeType = "remote"
-	}
-
-	setupPayload := map[string]interface{}{
-		"install_type": nodeType,
-		"wireguard": map[string]interface{}{
-			"hub_endpoint":    hubWGEndpoint,
-			"hub_public_key":  hubWGPublicKey,
-			"hub_allowed_ips": hubMeshCIDR,
-			"hub_hmac_key":    hubHMACKey,
-			"address":         node.Spec.MeshAddress,
-		},
-		"hub_api_base":         hubAPIBase,
-		"hub_tls_skip_verify":  node.Spec.TLSSkipVerify,
-	}
-
-	payloadBytes, _ := json.Marshal(setupPayload)
-
-	httpClient := &http.Client{Timeout: 30 * time.Second}
-	resp, err := httpClient.Post(edgeURL+"/api/setup", "application/json",
-		strings.NewReader(string(payloadBytes)))
+	username, password, err := r.hubAdminCreds(ctx, hub)
 	if err != nil {
-		return fmt.Errorf("setup POST: %w", err)
+		return err
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusConflict {
-		return fmt.Errorf("setup returned HTTP %d: %s", resp.StatusCode, string(body))
+	nodeID, shares, err := hubclient.New(true).SetupRemote(ctx, edgeURL, joinToken, username, password)
+	if err != nil {
+		if strings.Contains(err.Error(), "token") {
+			// Expired or already used: drop it so the next reconcile
+			// creates a new one.
+			patch := client.MergeFrom(bootstrapSecret.DeepCopy())
+			delete(bootstrapSecret.Data, "join_token")
+			_ = r.Patch(ctx, bootstrapSecret, patch)
+			_, _ = r.setPhase(ctx, node, "")
+		}
+		return err
 	}
 
-	logger.Info("edge node setup call succeeded", "status", resp.StatusCode)
+	data := map[string][]byte{
+		"README": []byte("Scutum KMS recovery shares for this edge node. Any 2 of the 3 recover its master key. Copy them somewhere safe, outside the cluster."),
+	}
+	for i, sh := range shares {
+		data[fmt.Sprintf("share-%d", i+1)] = []byte(sh)
+	}
+	rec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      node.Name + "-recovery-shares",
+			Namespace: node.Namespace,
+			Labels:    map[string]string{"app.kubernetes.io/managed-by": "scutum-operator", "scutum.io/node": node.Name},
+		},
+		Data: data,
+	}
+	for attempt := 0; ; attempt++ {
+		err = r.Create(ctx, rec)
+		if err == nil || attempt == 4 {
+			break
+		}
+		time.Sleep(time.Duration(attempt+1) * time.Second)
+	}
+	if err != nil {
+		logger.Error(err, "edge set up, but storing its recovery shares failed")
+	}
 
+	logger.Info("edge node joined the hub", "nodeID", nodeID)
 	patch := client.MergeFrom(node.DeepCopy())
+	node.Status.NodeID = nodeID
 	node.Status.Phase = "Configuring"
 	return r.Status().Patch(ctx, node, patch)
+}
+
+// edgeURL is the edge pod's API address (headless Service DNS). Edges serve
+// HTTPS with the certificate their tls-init container generates.
+func (r *ScutumNodeReconciler) edgeURL(node *scutumv1alpha1.ScutumNode) string {
+	return fmt.Sprintf("https://%s-0.%s.%s.svc.cluster.local:8080", node.Name, node.Name, node.Namespace)
+}
+
+// edgeHTTP talks to edge pods, which use a self-signed certificate.
+var edgeHTTP = &http.Client{
+	Timeout:   5 * time.Second,
+	Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}}, //nolint:gosec
 }
 
 // isEdgeHealthy returns true when GET /api/health returns 200.
@@ -362,8 +307,7 @@ func (r *ScutumNodeReconciler) isEdgeHealthy(ctx context.Context, edgeURL string
 	if err != nil {
 		return false
 	}
-	c := &http.Client{Timeout: 5 * time.Second}
-	resp, err := c.Do(req)
+	resp, err := edgeHTTP.Do(req)
 	if err != nil {
 		return false
 	}
@@ -377,8 +321,7 @@ func (r *ScutumNodeReconciler) isEdgeSetupDone(ctx context.Context, edgeURL stri
 	if err != nil {
 		return false
 	}
-	c := &http.Client{Timeout: 5 * time.Second}
-	resp, err := c.Do(req)
+	resp, err := edgeHTTP.Do(req)
 	if err != nil {
 		return false
 	}
@@ -415,7 +358,7 @@ func (r *ScutumNodeReconciler) checkNodeConnected(ctx context.Context, node *scu
 	}
 	for _, n := range nodes {
 		if n.ID == node.Status.NodeID {
-			return n.Address != "pending" && n.Address != ""
+			return n.Address != "" && (n.Status == "" || n.Status == "approved")
 		}
 	}
 	return false
@@ -436,6 +379,10 @@ func (r *ScutumNodeReconciler) reconcileNodeConfigMap(ctx context.Context, node 
 			"SECRETS_DIR": "/secrets",
 			"PORT":        "8080",
 			"LOG_LEVEL":   "info",
+			// Written by the tls-init container. The hub relays to and pushes
+			// config to edges over HTTPS.
+			"CERT_FILE": "/secrets/server.crt",
+			"KEY_FILE":  "/secrets/server.key",
 		}
 		return controllerutil.SetControllerReference(node, cm, r.Scheme)
 	})
@@ -536,7 +483,7 @@ echo "TLS cert generated."
 			HTTPGet: &corev1.HTTPGetAction{
 				Path:   "/api/health",
 				Port:   intstr.FromString("api"),
-				Scheme: corev1.URISchemeHTTP,
+				Scheme: corev1.URISchemeHTTPS,
 			},
 		},
 		InitialDelaySeconds: 15,
@@ -549,7 +496,7 @@ echo "TLS cert generated."
 			HTTPGet: &corev1.HTTPGetAction{
 				Path:   "/api/health",
 				Port:   intstr.FromString("api"),
-				Scheme: corev1.URISchemeHTTP,
+				Scheme: corev1.URISchemeHTTPS,
 			},
 		},
 		InitialDelaySeconds: 10,

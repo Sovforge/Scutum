@@ -69,6 +69,7 @@ spec:
                   description: "Container image for the edge node."
                 storage:
                   type: object
+                  default: {}
                   properties:
                     dataSize:
                       type: string

@@ -21,18 +21,22 @@ type ScutumHubSpec struct {
 
 	// Database configures an external database for the hub.
 	// +optional
+	// +kubebuilder:default={}
 	Database ScutumHubDatabase `json:"database,omitempty"`
 
 	// TLS configures TLS certificate provisioning.
 	// +optional
+	// +kubebuilder:default={}
 	TLS ScutumHubTLS `json:"tls,omitempty"`
 
 	// WireGuard configures the WireGuard mesh overlay.
 	// +optional
+	// +kubebuilder:default={}
 	WireGuard ScutumHubWireGuard `json:"wireGuard,omitempty"`
 
 	// Storage configures persistent volumes for data and secrets.
 	// +optional
+	// +kubebuilder:default={}
 	Storage ScutumHubStorage `json:"storage,omitempty"`
 
 	// Resources sets compute resource requirements for the hub container.
@@ -80,6 +84,11 @@ type ScutumHubWireGuard struct {
 	// Port is the UDP listen port for WireGuard.
 	// +kubebuilder:default=51820
 	Port int32 `json:"port,omitempty"`
+
+	// Address is the hub's address on the mesh, in CIDR form; the network is
+	// the mesh's address range.
+	// +kubebuilder:default="10.100.0.1/24"
+	Address string `json:"address,omitempty"`
 
 	// ServiceType is the Kubernetes Service type for the WireGuard endpoint.
 	// +kubebuilder:default="LoadBalancer"

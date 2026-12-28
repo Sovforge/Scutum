@@ -33,6 +33,27 @@ jobs:
           path: coverage.out
           retention-days: 7
 
+  # The Kubernetes operator is its own Go module, which the root
+  # `go test ./...` doesn't reach.
+  operator:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: operator
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: operator/go.mod
+          cache-dependency-path: operator/go.sum
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
   frontend:
     name: Build (frontend)
     runs-on: ubuntu-latest

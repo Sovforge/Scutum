@@ -20,6 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/sovforge/scutum-operator/internal/hubclient"
+
 	scutumv1alpha1 "github.com/sovforge/scutum-operator/api/v1alpha1"
 )
 
@@ -105,8 +107,25 @@ func (r *ScutumHubReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	ready := sts.Status.ReadyReplicas > 0
 
-	// 8. Derive endpoints
-	apiEndpoint := fmt.Sprintf("https://%s.%s.svc.cluster.local:8080", hub.Name, hub.Namespace)
+	// 8. Derive endpoints. The hub serves HTTPS only when it has a
+	// certificate (an existing Secret or the generated one).
+	scheme := "http"
+	if hub.Spec.TLS.ExistingSecret != "" || hub.Spec.TLS.AutoGenerate {
+		scheme = "https"
+	}
+	apiEndpoint := fmt.Sprintf("%s://%s.%s.svc.cluster.local:8080", scheme, hub.Name, hub.Namespace)
+
+	// 8b. First-run setup with the admin credentials from AdminSecret, so the
+	// hub is usable (and the node controller can log in) without anyone
+	// opening the setup wizard.
+	setupDone := false
+	if ready {
+		done, err := r.ensureSetup(ctx, hub, apiEndpoint)
+		if err != nil {
+			return r.setError(ctx, hub, "Setup", err)
+		}
+		setupDone = done
+	}
 	wgEndpoint := ""
 	if wgSvc != nil {
 		for _, ing := range wgSvc.Status.LoadBalancer.Ingress {
@@ -131,9 +150,13 @@ func (r *ScutumHubReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	// 9. Update status
 	phase := "Pending"
-	if ready {
+	switch {
+	case ready && setupDone:
 		phase = "Running"
+	case ready:
+		phase = "Initializing"
 	}
+	ready = ready && setupDone
 
 	patch := client.MergeFrom(hub.DeepCopy())
 	hub.Status.Ready = ready
@@ -313,6 +336,20 @@ func (r *ScutumHubReconciler) reconcileAPIService(ctx context.Context, hub *scut
 				TargetPort: intstr.FromInt(8080),
 				Protocol:   corev1.ProtocolTCP,
 			},
+		}
+		// Join tokens use the API host as the WireGuard endpoint, so in-cluster
+		// edges (ScutumNode) reach WireGuard through this Service too.
+		if hub.Spec.WireGuard.Enabled {
+			wgPort := hub.Spec.WireGuard.Port
+			if wgPort == 0 {
+				wgPort = 51820
+			}
+			svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{
+				Name:       "wireguard",
+				Port:       wgPort,
+				TargetPort: intstr.FromInt(int(wgPort)),
+				Protocol:   corev1.ProtocolUDP,
+			})
 		}
 		return controllerutil.SetControllerReference(hub, svc, r.Scheme)
 	})
@@ -501,13 +538,17 @@ echo "TLS cert generated."
 		}
 	}
 
-	// Probes
+	// Probes: HTTPS when the hub has a certificate, matching what it serves.
+	probeScheme := corev1.URISchemeHTTP
+	if hub.Spec.TLS.ExistingSecret != "" || hub.Spec.TLS.AutoGenerate {
+		probeScheme = corev1.URISchemeHTTPS
+	}
 	livenessProbe := &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{
 			HTTPGet: &corev1.HTTPGetAction{
 				Path:   "/api/health",
 				Port:   intstr.FromString("api"),
-				Scheme: corev1.URISchemeHTTP,
+				Scheme: probeScheme,
 			},
 		},
 		InitialDelaySeconds: 15,
@@ -520,7 +561,7 @@ echo "TLS cert generated."
 			HTTPGet: &corev1.HTTPGetAction{
 				Path:   "/api/health",
 				Port:   intstr.FromString("api"),
-				Scheme: corev1.URISchemeHTTP,
+				Scheme: probeScheme,
 			},
 		},
 		InitialDelaySeconds: 10,
@@ -630,3 +671,72 @@ echo "TLS cert generated."
 func int64Ptr(i int64) *int64 { return &i }
 
 func hostPathTypePtr(t corev1.HostPathType) *corev1.HostPathType { return &t }
+
+// ensureSetup runs the hub's first-run setup if it hasn't been done, using
+// the credentials in AdminSecret. The recovery shares Scutum returns (only
+// once) are stored in the Secret "<hub>-recovery-shares". It has no owner
+// reference on purpose: deleting the ScutumHub must not delete them.
+func (r *ScutumHubReconciler) ensureSetup(ctx context.Context, hub *scutumv1alpha1.ScutumHub, apiBase string) (bool, error) {
+	c := hubclient.New(true)
+	done, err := c.SetupComplete(ctx, apiBase)
+	if err != nil {
+		return false, nil // API not answering yet; requeued
+	}
+	if done {
+		return true, nil
+	}
+
+	creds := &corev1.Secret{}
+	if err := r.Get(ctx, types.NamespacedName{Name: hub.Spec.AdminSecret, Namespace: hub.Namespace}, creds); err != nil {
+		return false, fmt.Errorf("admin secret %s: %w", hub.Spec.AdminSecret, err)
+	}
+	username, password := string(creds.Data["username"]), string(creds.Data["password"])
+	if username == "" || password == "" {
+		return false, fmt.Errorf("admin secret %s needs keys username and password", hub.Spec.AdminSecret)
+	}
+	address := hub.Spec.WireGuard.Address
+	if address == "" {
+		address = "10.100.0.1/24"
+	}
+	port := hub.Spec.WireGuard.Port
+	if port == 0 {
+		port = 51820
+	}
+
+	shares, err := c.Setup(ctx, apiBase, hubclient.HubSetup{
+		AdminUsername: username, AdminPassword: password,
+		MeshAddress: address, ListenPort: port,
+	})
+	if err != nil {
+		return false, err
+	}
+
+	data := map[string][]byte{
+		"README": []byte("Scutum KMS recovery shares for this hub. Any 2 of the 3 recover the master key. Copy them somewhere safe, outside the cluster."),
+	}
+	for i, sh := range shares {
+		data[fmt.Sprintf("share-%d", i+1)] = []byte(sh)
+	}
+	sec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      hub.Name + "-recovery-shares",
+			Namespace: hub.Namespace,
+			Labels:    map[string]string{"app.kubernetes.io/managed-by": "scutum-operator", "scutum.io/hub": hub.Name},
+		},
+		Data: data,
+	}
+	// The shares exist only in this response: retry a few times rather than
+	// lose them to a transient API error.
+	for attempt := 0; ; attempt++ {
+		err = r.Create(ctx, sec)
+		if err == nil || attempt == 4 {
+			break
+		}
+		time.Sleep(time.Duration(attempt+1) * time.Second)
+	}
+	if err != nil {
+		return true, fmt.Errorf("hub set up, but storing its recovery shares failed: %w", err)
+	}
+	log.FromContext(ctx).Info("hub setup complete; recovery shares stored", "secret", sec.Name)
+	return true, nil
+}
