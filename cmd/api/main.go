@@ -246,6 +246,9 @@ func main() {
 							if err := handlers.RestoreFederationPeers(ctx, db); err != nil {
 								logger.Warn("failed to restore some federation peers", "error", err)
 							}
+							if err := handlers.RestoreHubRoutes(ctx, db); err != nil {
+								logger.Warn("failed to restore routes through the hub", "error", err)
+							}
 						}
 					}
 				}
@@ -799,6 +802,10 @@ func main() {
 	meshEdgeCtrl := handlers.NewMeshEdgeHandler(func(ctx context.Context) ([]byte, error) {
 		return db.GetSecret(ctx, "hub_hmac_key")
 	}, meshReconciler)
+	meshEdgeCtrl.SetHubRoutesApplier(func(ctx context.Context, routes []string) error {
+		return handlers.ApplyHubRoutes(ctx, db, utils.DefaultCommandRunner, routes)
+	})
+	handlers.SetFederationChangeHook(meshPusher.Trigger)
 	apiMux.Handle("POST /mesh/peers", require("network", "write", meshEdgeCtrl.HandleApply))
 	apiMux.Handle("GET /mesh/status", require("network", "read", func(w http.ResponseWriter, r *http.Request) {
 		if it, err := db.GetInstallType(r.Context()); err == nil && it == store.InstallHub {

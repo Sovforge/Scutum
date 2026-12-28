@@ -642,7 +642,7 @@ curl -X POST /api/federation/peers \
 
 Once both sides have each other registered, each hub can reach the other mesh (for example, `ping 10.200.0.1` from hub-A). `GET /api/federation/peers` shows each peer's live status from its WireGuard handshake: `pending` (no handshake yet), `connected` (handshake in the last 3 minutes) or `unreachable`.
 
-Remotes aren't given routes to federated meshes yet, so traffic between nodes behind different hubs doesn't cross the federation; only the hubs reach each other.
+Nodes behind either hub reach each other too: each hub sends its remotes the federated networks along with the mesh peer list, and they route them through the hub (for example, a remote at `10.100.0.2` can reach one at `10.200.0.2` behind hub-B). Remotes re-apply these routes after a restart, and remove them when the federation peer is deleted. Remotes need to run this version or later to receive them.
 
 ---
 

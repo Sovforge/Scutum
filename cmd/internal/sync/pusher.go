@@ -24,11 +24,15 @@ import (
 // SyncPayload is what the hub pushes to every edge on any config change.
 // It is signed with an HMAC so edges can verify it came from the hub.
 type SyncPayload struct {
-	Version   int64       `json:"version"` // monotonic; edge rejects if <= its last seen
-	Peers     []PeerEntry `json:"peers"`   // full WireGuard peer list
-	Plugins   []string    `json:"plugins"` // enabled plugin names
-	IssuedAt  time.Time   `json:"issued_at"`
-	Signature []byte      `json:"sig,omitempty"` // HMAC-SHA256, set by Sign()
+	Version int64       `json:"version"` // monotonic; edge rejects if <= its last seen
+	Peers   []PeerEntry `json:"peers"`   // full WireGuard peer list
+	Plugins []string    `json:"plugins"` // enabled plugin names
+	// Routes are networks the edge reaches through the hub: the meshes of
+	// federated hubs. Omitted when empty, so the signed payload is unchanged
+	// for edges that predate it unless federation is in use.
+	Routes    []string  `json:"routes,omitempty"`
+	IssuedAt  time.Time `json:"issued_at"`
+	Signature []byte    `json:"sig,omitempty"` // HMAC-SHA256, set by Sign()
 }
 
 // PeerEntry is a single WireGuard peer the edge should have configured.
