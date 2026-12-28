@@ -38,6 +38,7 @@
 - [🛡️ The Scutum Advantage](#the-sovereign-advantage)
 - [🔗 Hub Federation](#hub-federation)
 - [🏷️ Node Groups and Labels](#node-groups-and-labels)
+- [🅰️ Ansible Inventory](#ansible-inventory)
 - [📋 CRA Compliance Report](#cra-compliance-report)
 - [🔔 Webhook Notifications](#webhook-notifications)
 - [🔗 SCIM 2.0 Provisioning](#scim-20-provisioning)
@@ -619,6 +620,26 @@ curl /api/groups/<group-id>/nodes
 
 ---
 
+## 🅰️ Ansible Inventory
+
+Run your own Ansible playbooks against Scutum-managed nodes, with Scutum as the inventory instead of a hand-maintained `hosts` file. **Scutum does not run playbooks itself:** it only serves the inventory, and Ansible runs on your own control node over your own SSH setup.
+
+- **Endpoint:** `GET /api/ansible/inventory` returns standard dynamic-inventory JSON, with groups plus `_meta.hostvars`. It accepts an API key in `X-API-Key` and needs `nodes:read`.
+- **Hosts** are approved nodes. `ansible_host` is the node's **mesh (WireGuard) IP**, never a public address, so the machine running Ansible must be on the mesh.
+- **Groups:** `scutum_hubs` and `scutum_remotes` by node type, one per node group (e.g. `edge_devices`), and one per label as `key_value` (e.g. `region_eu`).
+- **Host vars:** every label becomes a host var. Labels named `ansible_*`, such as `ansible_user` or `ansible_port`, set how Ansible connects.
+
+**Settings → Ansible** shows the endpoint and the current inventory, creates an API key, and offers the `scutum_inventory.py` script for download (also at `GET /api/ansible/inventory.py`):
+
+```bash
+export SCUTUM_API_KEY=<your API key>
+export SCUTUM_INSECURE=1   # only for a self-signed hub certificate (or set SCUTUM_CA_FILE)
+ansible-inventory -i scutum_inventory.py --graph
+ansible-playbook -i scutum_inventory.py site.yml
+```
+
+---
+
 ## 📋 CRA Compliance Report
 
 Generate a structured compliance report aligned with the **EU Cyber Resilience Act (CRA) 2024/2847**.
@@ -814,6 +835,8 @@ All endpoints are served under `/api/`. Requests to authenticated routes require
 | `POST` | `/auth/login` | — | Obtain a JWT session token |
 | `GET` | `/auth/me` | ✓ | Current user profile |
 | `GET` | `/nodes` | ✓ | List registered mesh nodes |
+| `GET` | `/ansible/inventory` | ✓ (API key) | Ansible dynamic inventory (`nodes:read`) |
+| `GET` | `/ansible/inventory.py` | ✓ | Ansible dynamic-inventory script |
 | `POST` | `/nodes` | ✓ admin | Enroll a new node |
 | `POST` | `/nodes/join-tokens` | ✓ admin | Create a one-time join token for a new Remote |
 | `POST` | `/nodes/join` | token | Redeem a join token (called by the Remote's setup wizard) |
