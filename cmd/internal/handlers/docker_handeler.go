@@ -33,6 +33,8 @@ type DockerHandler struct {
 	nodeStore  nodeProxyStore
 	secrets    secretsValueStore
 	groupStore dockerGroupStore
+	placement  placementStore // nil except on a hub (SetPlacementStore)
+	probe      NodeProbe      // nil: probe nodes for real
 }
 
 func NewDockerHandler(ns nodeProxyStore, secrets secretsValueStore) *DockerHandler {
@@ -625,10 +627,23 @@ func (h *DockerHandler) HandleLogsJSON(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleDeployCompose runs docker compose up for the provided YAML body.
+//
+// A JSON body ({"name", "compose", "placement", "dry_run"}) instead lets the
+// hub choose the nodes from a placement spec (see placement.go). A raw YAML
+// body may name its Compose project with ?project=.
 func (h *DockerHandler) HandleDeployCompose(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 512*1024))
 	if err != nil {
 		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if isJSONRequest(r) {
+		h.handlePlacedDeploy(w, r, body, false)
+		return
+	}
+	project := r.URL.Query().Get("project")
+	if project != "" && !ValidWorkloadName(project) {
+		http.Error(w, "invalid project name", http.StatusBadRequest)
 		return
 	}
 
@@ -646,6 +661,16 @@ func (h *DockerHandler) HandleDeployCompose(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// Checked here rather than with requireDocker on the route, so a hub
+	// without a local engine can still place workloads on other nodes.
+	if !utils.IsDockerAvailable() {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(map[string]string{
+			"error": "No container engine (Docker or Podman) is available on this node: mount its socket or set DOCKER_HOST",
+		})
+		return
+	}
 	if _, err := composeCommand(); err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -653,7 +678,7 @@ func (h *DockerHandler) HandleDeployCompose(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	out, err := h.applyComposeLocally(r.Context(), body)
+	out, err := h.applyComposeLocally(r.Context(), body, project)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -674,7 +699,10 @@ func (h *DockerHandler) HandleDeployCompose(w http.ResponseWriter, r *http.Reque
 // Callers are responsible for checking docker availability first; on
 // failure the returned string is the command's combined output, suitable
 // to surface directly to a user or sync-history record.
-func (h *DockerHandler) applyComposeLocally(ctx context.Context, body []byte) (string, error) {
+//
+// project, when set, is the Compose project name (-p); otherwise Compose
+// derives one itself.
+func (h *DockerHandler) applyComposeLocally(ctx context.Context, body []byte, project string) (string, error) {
 	tmp, err := os.CreateTemp("", "compose-*.yml")
 	if err != nil {
 		return "", fmt.Errorf("create temp file: %w", err)
@@ -694,7 +722,11 @@ func (h *DockerHandler) applyComposeLocally(ctx context.Context, body []byte) (s
 	if err != nil {
 		return err.Error(), err
 	}
-	args := append(compose[1:], "-f", tmp.Name(), "up", "-d")
+	args := append(compose[1:], "-f", tmp.Name())
+	if project != "" {
+		args = append(args, "-p", project)
+	}
+	args = append(args, "up", "-d")
 	cmd := exec.CommandContext(ctx, compose[0], args...)
 	// Point the CLI at the same engine Scutum uses (e.g. an auto-detected
 	// Podman socket), not its own default.

@@ -471,6 +471,7 @@ func main() {
 	dockerCtrl := handlers.NewDockerHandler(db, db)
 	go utils.ReportContainerEngine(ctx, logger)
 	dockerCtrl.SetGroupStore(db)
+	dockerCtrl.SetPlacementStore(db)
 	kubernetesCtrl := handlers.NewKubernetesHandler(db, db)
 	secretsVaultCtrl := handlers.NewSecretsVaultHandler(db)
 	settingsCtrl := handlers.NewSettingsHandler(db)
@@ -634,7 +635,11 @@ func main() {
 	apiMux.Handle("GET /docker/engine", requireDocker("docker", "read", dockerCtrl.HandleEngine))
 	apiMux.Handle("GET /docker/containers", requireDocker("docker", "read", dockerCtrl.HandleListContainers))
 	apiMux.Handle("POST /docker/deploy", requireDocker("docker", "write", dockerCtrl.PostDeploy))
-	apiMux.Handle("POST /docker/deploy-compose", requireDocker("docker", "write", dockerCtrl.HandleDeployCompose))
+	// Not requireDocker: a placed deployment may target only other nodes. The
+	// handler checks for a local engine when it deploys locally.
+	apiMux.Handle("POST /docker/deploy-compose", require("docker", "write", dockerCtrl.HandleDeployCompose))
+	apiMux.Handle("POST /docker/placement/dry-run", require("docker", "read", dockerCtrl.HandlePlacementDryRun))
+	apiMux.Handle("GET /docker/placement/history", require("docker", "read", dockerCtrl.HandlePlacementHistory))
 	apiMux.Handle("GET /docker/containers/{id}", requireDocker("docker", "read", dockerCtrl.HandleInspect))
 	apiMux.Handle("GET /docker/containers/{id}/logs-json", requireDocker("docker", "read", dockerCtrl.HandleLogsJSON))
 	apiMux.Handle("POST /docker/containers/{id}/start", requireDocker("docker", "write", dockerCtrl.HandleStart))

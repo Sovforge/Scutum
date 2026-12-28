@@ -461,6 +461,44 @@ Cloud-managed services offer convenience but introduce vendor lock-in, reliance 
 ### Multi-Runtime Workload Deployment
 Scutum supports deploying declarative stacks using a **GitOps workflow**. Simply point the control plane to your repository, and the agents will reconcile the state of your **Docker** (Compose-style) and **Kubernetes** (Pod/Manifest) workloads directly through the mesh.
 
+### Workload Placement
+
+Instead of picking a node for every Compose deployment, give the hub a **placement policy** and let it choose. In the UI: **Containers → Deploy → Placement policy**. Via the API: send JSON to `POST /api/docker/deploy-compose`.
+
+```json
+{
+  "name": "web",
+  "compose": "services:\n  web:\n    image: nginx\n",
+  "placement": {
+    "replicas": 2,
+    "require_labels": { "region": "eu" },
+    "prefer_labels": { "gpu": "true" },
+    "node_types": ["remote"],
+    "groups": ["edge"],
+    "min_free_cpu_percent": 20,
+    "min_free_memory_percent": 20,
+    "anti_affinity": ["db"]
+  }
+}
+```
+
+| Rule | Effect |
+| :--- | :--- |
+| `require_labels` | The node must have every label with exactly this value |
+| `prefer_labels` | Each matching label raises the node's score |
+| `node_types`, `groups` | Only these node types, or members of these node groups (by name or ID) |
+| `min_free_cpu_percent`, `min_free_memory_percent` | Skip nodes with less free capacity, measured when the policy is evaluated |
+| `affinity` | Only nodes already running at least one of these workloads |
+| `anti_affinity` | Never on nodes running any of these workloads |
+| `replicas` | How many nodes to deploy to, one copy each (default 1) |
+
+- **Workload name:** `name` is the workload's name and its Compose project name, which is how affinity rules recognise it on a node.
+- **Selection:** among the nodes that match, the hub deploys to the highest-scoring ones. Preferred labels and free capacity count, and a redeploy prefers nodes that already run the workload. Pending and unreachable nodes are skipped.
+- **Dry run:** `POST /api/docker/placement/dry-run` takes the same JSON and returns every node as `selected`, `eligible` or `skipped`, with reasons, without deploying.
+- **History:** `GET /api/docker/placement/history?workload=web` lists past placements, both deploys and dry runs.
+
+Placement runs on the hub. A raw YAML body to `/docker/deploy-compose` still deploys to one node, as before, and accepts `?project=<name>` to set the Compose project name.
+
 ---
 
 ### Running Outside Docker (Advanced)
@@ -823,7 +861,9 @@ All endpoints are served under `/api/`. Requests to authenticated routes require
 | `GET` | `/docker/engine` | ✓ | Container engine (Docker or Podman), its version and the negotiated API version |
 | `GET` | `/docker/containers` | ✓ | List containers on the target node |
 | `POST` | `/docker/deploy` | ✓ | Deploy a container image |
-| `POST` | `/docker/deploy-compose` | ✓ | Deploy a Compose stack |
+| `POST` | `/docker/deploy-compose` | ✓ | Deploy a Compose stack (YAML to one node, or JSON with a placement policy) |
+| `POST` | `/docker/placement/dry-run` | ✓ | Evaluate a placement policy without deploying |
+| `GET` | `/docker/placement/history` | ✓ | Placement decisions per workload |
 | `GET` | `/docker/containers/{id}/terminal` | ✓ | Open a WebSocket terminal into a container |
 | `GET` | `/kubernetes/summary` | ✓ | Cluster resource summary |
 | `GET` | `/kubernetes/pods` | ✓ | List pods across all namespaces |
