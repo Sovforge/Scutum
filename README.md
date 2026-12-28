@@ -623,7 +623,7 @@ With Helm, set `docker.socketPath` to the Podman socket on the node (e.g. `/run/
 
 ## 🔗 Hub Federation
 
-Connect two independent Scutum instances so nodes in each mesh can route to nodes in the other. Federation adds a WireGuard peer between the two hub interfaces and installs the remote mesh CIDR as an allowed route.
+Connect two independent Scutum hubs over WireGuard. Federation adds the other hub as a peer on `wg0`, allows and routes its mesh CIDR through the tunnel, and restores both after a restart. The federated network may not overlap the hub's own mesh.
 
 ```bash
 # On hub-A: add hub-B as a federation peer
@@ -638,7 +638,9 @@ curl -X POST /api/federation/peers \
 # Repeat symmetrically on hub-B pointing at hub-A
 ```
 
-Once both sides have each other registered, WireGuard routes traffic across the tunnel automatically. `GET /api/federation/peers` shows live status.
+Once both sides have each other registered, each hub can reach the other mesh (for example, `ping 10.200.0.1` from hub-A). `GET /api/federation/peers` shows each peer's live status from its WireGuard handshake: `pending` (no handshake yet), `connected` (handshake in the last 3 minutes) or `unreachable`.
+
+Remotes aren't given routes to federated meshes yet, so traffic between nodes behind different hubs doesn't cross the federation; only the hubs reach each other.
 
 ---
 
