@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+---
+
+## [0.3.0] — 2026-12-28
+
 ### Security
 - **The release image passes the vulnerability scan again** (#135). The v0.2.0 image failed it on critical CVEs in tools shipped by Alpine packages: the docker CLI, the docker-compose plugin and wireguard-go, all built with old Go toolchains or old `golang.org/x` modules, plus zlib. Docker Compose (v5.8.1) and wireguard-go are now built from source with current Go and dependencies, the base is `alpine:3.23` with `apk upgrade`, and `go-jose` is bumped to 4.1.6. Grype reports no critical findings.
 
