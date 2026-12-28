@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- **The release image passes the vulnerability scan again** (#135). The v0.2.0 image failed it on critical CVEs in tools shipped by Alpine packages: the docker CLI, the docker-compose plugin and wireguard-go, all built with old Go toolchains or old `golang.org/x` modules, plus zlib. Docker Compose (v5.8.1) and wireguard-go are now built from source with current Go and dependencies, the base is `alpine:3.23` with `apk upgrade`, and `go-jose` is bumped to 4.1.6. Grype reports no critical findings.
+
+### Changed
+- The image ships Docker Compose as the standalone `docker-compose` and no longer includes the docker CLI (#135). Scutum talks to the engine over its socket and already fell back to `docker-compose`, so Compose deployments work as before.
+
+### Added
+- **Helm chart on GHCR** (#134): every release publishes the chart as an OCI artifact, so it installs with `helm install scutum oci://ghcr.io/sovforge/charts/scutum --version <version>` without cloning the repo.
+
 ---
 
 ## [0.2.0] — 2026-12-28
