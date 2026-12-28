@@ -46,7 +46,7 @@ packed = (ptr << 32) | len        0 means "nothing"
 | `kv_set` | `(key_ptr, key_len, val_ptr, val_len: i32)` | Stores a value. |
 | `http_request` | `(method_ptr, method_len, url_ptr, url_len: i32) -> i64` | Sends a request without a body and returns the response body as a packed buffer the plugin owns, or `0` on failure. |
 
-The KV store is in memory: it is **shared by all plugins** (prefix your keys, e.g. `myplugin/…`) and **cleared when Scutum restarts**.
+The KV store is **shared by all plugins** (prefix your keys, e.g. `myplugin/…`) and **persistent**: values are stored, encrypted, in Scutum's database and survive restarts and upgrades.
 
 ### Plugin exports
 
