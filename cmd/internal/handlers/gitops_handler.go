@@ -451,6 +451,12 @@ func (h *GitOpsHandler) apply(ctx context.Context, source store.GitOpsSource, ma
 	if err != nil {
 		return "", fmt.Errorf("target node: %w", err)
 	}
+	if targetsSelf(ctx, node) {
+		if source.ManifestType == "kubernetes" {
+			return h.k8sCtrl.applyYAMLLocally(ctx, manifest)
+		}
+		return h.dockerCtrl.applyComposeLocally(ctx, manifest)
+	}
 	path := "/api/docker/deploy-compose"
 	if source.ManifestType == "kubernetes" {
 		path = "/api/kubernetes/apply"
