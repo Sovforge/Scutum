@@ -102,6 +102,36 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: false
 
+  # Publish the Helm chart to GHCR as an OCI artifact, versioned like the
+  # release, so it installs with:
+  #   helm install scutum oci://ghcr.io/sovforge/charts/scutum --version X.Y.Z
+  # The chart's appVersion (the default image tag) is set to the release
+  # too, so a chart version always deploys its own image.
+  helm:
+    name: Publish Helm chart
+    needs: [docker, scan]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+
+      - name: Package chart
+        id: pkg
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          helm lint helm/scutum
+          helm package helm/scutum --version "$VERSION" --app-version "$VERSION" --destination dist
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Push chart to GHCR
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm push "dist/scutum-${{ steps.pkg.outputs.version }}.tgz" oci://ghcr.io/sovforge/charts
+
   # Scan the pushed image with grype. A critical vulnerability that has a fix
   # available fails the job, which blocks the GitHub release below.
   scan:

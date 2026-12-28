@@ -209,7 +209,9 @@ Within a minute the Remote completes a WireGuard handshake with the hub and show
 
 ## ☸️ Kubernetes / Helm
 
-Scutum ships a production-ready Helm chart (`helm/scutum`) that deploys as a **StatefulSet** with two services: a `ClusterIP` for the API/UI and a `LoadBalancer` for the WireGuard UDP port (so remote nodes can reach the mesh hub).
+Scutum ships a production-ready Helm chart that deploys as a **StatefulSet** with two services: a `ClusterIP` for the API/UI and a `LoadBalancer` for the WireGuard UDP port (so remote nodes can reach the mesh hub).
+
+The chart is published with every release to `oci://ghcr.io/sovforge/charts/scutum`, versioned like Scutum itself; each chart version deploys the matching image. It's also in this repository at `helm/scutum`.
 
 ### Prerequisites
 
@@ -220,8 +222,9 @@ Scutum ships a production-ready Helm chart (`helm/scutum`) that deploys as a **S
 ### Quickstart
 
 ```bash
-# 1. Install (self-signed TLS cert generated automatically on first start)
-helm install scutum ./helm/scutum \
+# 1. Install (self-signed TLS cert generated automatically on first start).
+#    Omit --version for the latest release; from a checkout, use ./helm/scutum.
+helm install scutum oci://ghcr.io/sovforge/charts/scutum --version 0.2.1 \
   --namespace scutum --create-namespace
 
 # 2. Get the API URL
@@ -262,7 +265,7 @@ tls:
 ```
 
 ```bash
-helm upgrade --install scutum ./helm/scutum \
+helm upgrade --install scutum oci://ghcr.io/sovforge/charts/scutum \
   --namespace scutum --create-namespace \
   -f values-production.yaml
 ```
