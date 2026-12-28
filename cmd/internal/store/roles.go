@@ -44,14 +44,14 @@ func (s *Store) ListRoles(ctx context.Context) ([]RoleRecord, error) {
 
 func (s *Store) CreateRole(ctx context.Context, id, name, description string) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO roles (id, name, description) VALUES (?, ?, ?)`,
+		s.rebind(`INSERT INTO roles (id, name, description) VALUES (?, ?, ?)`),
 		id, name, description)
 	return err
 }
 
 func (s *Store) UpdateRole(ctx context.Context, id, name, description string) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE roles SET name = ?, description = ? WHERE id = ?`, name, description, id)
+		s.rebind(`UPDATE roles SET name = ?, description = ? WHERE id = ?`), name, description, id)
 	if err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ func (s *Store) UpdateRole(ctx context.Context, id, name, description string) er
 }
 
 func (s *Store) DeleteRole(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM roles WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, s.rebind(`DELETE FROM roles WHERE id = ?`), id)
 	if err != nil {
 		return err
 	}
@@ -75,10 +75,10 @@ func (s *Store) DeleteRole(ctx context.Context, id string) error {
 }
 
 func (s *Store) ListRolePerms(ctx context.Context, roleID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.db.QueryContext(ctx, s.rebind(`
 		SELECT p.name FROM permissions p
 		JOIN role_permissions rp ON rp.permission_id = p.id
-		WHERE rp.role_id = ?`, roleID)
+		WHERE rp.role_id = ?`), roleID)
 	if err != nil {
 		return nil, err
 	}
@@ -103,26 +103,26 @@ func (s *Store) SetRolePerms(ctx context.Context, roleID string, permNames []str
 	defer tx.Rollback()
 
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM role_permissions WHERE role_id = ?`, roleID); err != nil {
+		s.rebind(`DELETE FROM role_permissions WHERE role_id = ?`), roleID); err != nil {
 		return err
 	}
 
 	for _, name := range permNames {
 		var permID string
 		err := tx.QueryRowContext(ctx,
-			`SELECT id FROM permissions WHERE name = ?`, name).Scan(&permID)
+			s.rebind(`SELECT id FROM permissions WHERE name = ?`), name).Scan(&permID)
 		if err != nil {
 			// Insert unknown permission dynamically
 			permID = "perm_dyn_" + name
 			res, action := splitPerm(name)
 			if _, err := tx.ExecContext(ctx,
-				`INSERT OR IGNORE INTO permissions (id, name, resource, action) VALUES (?, ?, ?, ?)`,
+				s.insertIgnore(`INSERT INTO permissions (id, name, resource, action) VALUES (?, ?, ?, ?)`),
 				permID, name, res, action); err != nil {
 				return err
 			}
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT OR IGNORE INTO role_permissions (role_id, permission_id) VALUES (?, ?)`,
+			s.insertIgnore(`INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)`),
 			roleID, permID); err != nil {
 			return err
 		}

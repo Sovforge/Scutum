@@ -3,14 +3,28 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
 
-	_ "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
 )
 
 type MySQLDriver struct{}
 
+// Open always turns on parseTime (TIMESTAMP columns are scanned into
+// time.Time) whatever the DSN says.
 func (d MySQLDriver) Open(dsn string) (*sql.DB, error) {
-	return sql.Open("mysql", dsn)
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ParseTime = true
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return sql.OpenDB(connector), nil
 }
 
 func (d MySQLDriver) Placeholder(n int) string {
@@ -18,101 +32,124 @@ func (d MySQLDriver) Placeholder(n int) string {
 	return "?"
 }
 
+// mysqlUpgrades add columns and tables to databases created by older
+// versions. They run after the schema, so on a fresh database every column
+// already exists and MySQL answers "duplicate column", which is fine.
+var mysqlUpgrades = []string{
+	`ALTER TABLE users ADD COLUMN totp_secret VARCHAR(64)`,
+	`ALTER TABLE users ADD COLUMN totp_enabled TINYINT(1) NOT NULL DEFAULT 0`,
+	`ALTER TABLE audit_logs ADD COLUMN actor VARCHAR(255) NOT NULL DEFAULT ''`,
+	`ALTER TABLE audit_logs ADD COLUMN actor_id VARCHAR(255) NOT NULL DEFAULT ''`,
+	`ALTER TABLE audit_logs ADD COLUMN outcome VARCHAR(20) NOT NULL DEFAULT 'success'`,
+	// OTEL span fields
+	`ALTER TABLE traces ADD COLUMN trace_id VARCHAR(64) NOT NULL DEFAULT ''`,
+	`ALTER TABLE traces ADD COLUMN span_id VARCHAR(32) NOT NULL DEFAULT ''`,
+	`ALTER TABLE traces ADD COLUMN parent_span_id VARCHAR(32) NOT NULL DEFAULT ''`,
+	`ALTER TABLE traces ADD COLUMN service VARCHAR(255) NOT NULL DEFAULT ''`,
+	`ALTER TABLE traces ADD COLUMN kind VARCHAR(20) NOT NULL DEFAULT 'internal'`,
+	`ALTER TABLE traces ADD COLUMN source VARCHAR(20) NOT NULL DEFAULT 'internal'`,
+	`ALTER TABLE traces ADD COLUMN attributes JSON`,
+	// OTEL log fields
+	`ALTER TABLE system_logs ADD COLUMN service VARCHAR(255) NOT NULL DEFAULT ''`,
+	`ALTER TABLE system_logs ADD COLUMN source VARCHAR(20) NOT NULL DEFAULT 'internal'`,
+	`ALTER TABLE system_logs ADD COLUMN trace_id VARCHAR(64) NOT NULL DEFAULT ''`,
+	`ALTER TABLE system_logs ADD COLUMN span_id VARCHAR(32) NOT NULL DEFAULT ''`,
+	`ALTER TABLE system_logs ADD COLUMN attributes JSON`,
+	`ALTER TABLE users ADD COLUMN email VARCHAR(255) NOT NULL DEFAULT ''`,
+	`ALTER TABLE users ADD COLUMN disabled TINYINT NOT NULL DEFAULT 0`,
+	`ALTER TABLE nodes ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'approved'`,
+	// alert tables
+	"CREATE TABLE IF NOT EXISTS alert_rules (\n" +
+		"	id             VARCHAR(255) PRIMARY KEY,\n" +
+		"	name           VARCHAR(255) NOT NULL,\n" +
+		"	`condition`    VARCHAR(50) NOT NULL,\n" +
+		"	threshold      DOUBLE NOT NULL DEFAULT 0,\n" +
+		"	severity       VARCHAR(20) NOT NULL DEFAULT 'warning',\n" +
+		"	enabled        TINYINT NOT NULL DEFAULT 1,\n" +
+		"	silenced_until TIMESTAMP NULL,\n" +
+		"	created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP\n" +
+		")",
+	`CREATE TABLE IF NOT EXISTS alert_events (
+		id              VARCHAR(255) PRIMARY KEY,
+		rule_id         VARCHAR(255) NOT NULL,
+		rule_name       VARCHAR(255) NOT NULL,
+		severity        VARCHAR(20) NOT NULL,
+		message         TEXT NOT NULL,
+		fired_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		resolved_at     TIMESTAMP NULL,
+		acknowledged_at TIMESTAMP NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS file_transfers (
+		id               VARCHAR(255) PRIMARY KEY,
+		target_type      VARCHAR(20) NOT NULL,
+		target_id        VARCHAR(255) NOT NULL,
+		node_id          VARCHAR(255) NOT NULL,
+		node_name        VARCHAR(255) NOT NULL,
+		filename         VARCHAR(255) NOT NULL,
+		destination_path VARCHAR(1024) NOT NULL,
+		permissions      VARCHAR(10) NOT NULL DEFAULT '0644',
+		size_bytes       BIGINT NOT NULL DEFAULT 0,
+		status           VARCHAR(20) NOT NULL DEFAULT 'pending',
+		error            TEXT,
+		created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		completed_at     TIMESTAMP NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS node_stats (
+		id           VARCHAR(255) PRIMARY KEY,
+		cpu_percent  DOUBLE NOT NULL DEFAULT 0,
+		mem_used     BIGINT NOT NULL DEFAULT 0,
+		mem_total    BIGINT NOT NULL DEFAULT 0,
+		disk_used    BIGINT NOT NULL DEFAULT 0,
+		disk_total   BIGINT NOT NULL DEFAULT 0,
+		load_1       DOUBLE NOT NULL DEFAULT 0,
+		load_5       DOUBLE NOT NULL DEFAULT 0,
+		load_15      DOUBLE NOT NULL DEFAULT 0,
+		recorded_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`,
+	`CREATE TABLE IF NOT EXISTS otel_metrics (
+		id         VARCHAR(255) PRIMARY KEY,
+		time       TIMESTAMP NOT NULL,
+		name       VARCHAR(255) NOT NULL,
+		service    VARCHAR(255) NOT NULL DEFAULT '',
+		source     VARCHAR(50) NOT NULL DEFAULT '',
+		type       VARCHAR(20) NOT NULL DEFAULT 'gauge',
+		value      DOUBLE NOT NULL DEFAULT 0,
+		labels     JSON,
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`,
+}
+
+// Migrate runs the schema one statement at a time: the driver rejects
+// several statements in one Exec unless the DSN sets multiStatements=true.
+// TEXT columns get expression defaults, DEFAULT (<value>), the only kind MySQL
+// accepts on TEXT (MySQL 8.0.13+, MariaDB 10.2+).
 func (d MySQLDriver) Migrate(ctx context.Context, db *sql.DB) error {
-	// MySQL doesn't support multi-statement execution in a single Exec call
-	// unless 'multiStatements=true' is in the DSN.
-	if _, err := db.ExecContext(ctx, mysqlSchema); err != nil {
-		return err
+	for _, stmt := range strings.Split(mysqlSchema, ";") {
+		if strings.TrimSpace(stmt) == "" {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("%w in: %s", err, firstLine(stmt))
+		}
 	}
-	for _, q := range []string{
-		`ALTER TABLE users ADD COLUMN totp_secret VARCHAR(64)`,
-		`ALTER TABLE users ADD COLUMN totp_enabled TINYINT(1) NOT NULL DEFAULT 0`,
-		`ALTER TABLE audit_logs ADD COLUMN actor VARCHAR(255) NOT NULL DEFAULT ''`,
-		`ALTER TABLE audit_logs ADD COLUMN actor_id VARCHAR(255) NOT NULL DEFAULT ''`,
-		`ALTER TABLE audit_logs ADD COLUMN outcome VARCHAR(20) NOT NULL DEFAULT 'success'`,
-		// OTEL span fields
-		`ALTER TABLE traces ADD COLUMN trace_id VARCHAR(64) NOT NULL DEFAULT ''`,
-		`ALTER TABLE traces ADD COLUMN span_id VARCHAR(32) NOT NULL DEFAULT ''`,
-		`ALTER TABLE traces ADD COLUMN parent_span_id VARCHAR(32) NOT NULL DEFAULT ''`,
-		`ALTER TABLE traces ADD COLUMN service VARCHAR(255) NOT NULL DEFAULT ''`,
-		`ALTER TABLE traces ADD COLUMN kind VARCHAR(20) NOT NULL DEFAULT 'internal'`,
-		`ALTER TABLE traces ADD COLUMN source VARCHAR(20) NOT NULL DEFAULT 'internal'`,
-		`ALTER TABLE traces ADD COLUMN attributes JSON`,
-		// OTEL log fields
-		`ALTER TABLE system_logs ADD COLUMN service VARCHAR(255) NOT NULL DEFAULT ''`,
-		`ALTER TABLE system_logs ADD COLUMN source VARCHAR(20) NOT NULL DEFAULT 'internal'`,
-		`ALTER TABLE system_logs ADD COLUMN trace_id VARCHAR(64) NOT NULL DEFAULT ''`,
-		`ALTER TABLE system_logs ADD COLUMN span_id VARCHAR(32) NOT NULL DEFAULT ''`,
-		`ALTER TABLE system_logs ADD COLUMN attributes JSON`,
-		`ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE users ADD COLUMN disabled TINYINT NOT NULL DEFAULT 0`,
-		`ALTER TABLE users ADD COLUMN email VARCHAR(255)`,
-		`ALTER TABLE nodes ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'approved'`,
-		// alert tables
-		`CREATE TABLE IF NOT EXISTS alert_rules (
-			id             VARCHAR(255) PRIMARY KEY,
-			name           VARCHAR(255) NOT NULL,
-			condition      VARCHAR(50) NOT NULL,
-			threshold      DOUBLE NOT NULL DEFAULT 0,
-			severity       VARCHAR(20) NOT NULL DEFAULT 'warning',
-			enabled        TINYINT NOT NULL DEFAULT 1,
-			silenced_until TIMESTAMP NULL,
-			created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)`,
-		`CREATE TABLE IF NOT EXISTS alert_events (
-			id              VARCHAR(255) PRIMARY KEY,
-			rule_id         VARCHAR(255) NOT NULL,
-			rule_name       VARCHAR(255) NOT NULL,
-			severity        VARCHAR(20) NOT NULL,
-			message         TEXT NOT NULL,
-			fired_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			resolved_at     TIMESTAMP NULL,
-			acknowledged_at TIMESTAMP NULL
-		)`,
-		`CREATE TABLE IF NOT EXISTS file_transfers (
-			id               VARCHAR(255) PRIMARY KEY,
-			target_type      VARCHAR(20) NOT NULL,
-			target_id        VARCHAR(255) NOT NULL,
-			node_id          VARCHAR(255) NOT NULL,
-			node_name        VARCHAR(255) NOT NULL,
-			filename         VARCHAR(255) NOT NULL,
-			destination_path VARCHAR(1024) NOT NULL,
-			permissions      VARCHAR(10) NOT NULL DEFAULT '0644',
-			size_bytes       BIGINT NOT NULL DEFAULT 0,
-			status           VARCHAR(20) NOT NULL DEFAULT 'pending',
-			error            TEXT,
-			created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			completed_at     TIMESTAMP NULL
-		)`,
-		// node_stats table
-		`CREATE TABLE IF NOT EXISTS node_stats (
-			id           VARCHAR(255) PRIMARY KEY,
-			cpu_percent  DOUBLE NOT NULL DEFAULT 0,
-			mem_used     BIGINT NOT NULL DEFAULT 0,
-			mem_total    BIGINT NOT NULL DEFAULT 0,
-			disk_used    BIGINT NOT NULL DEFAULT 0,
-			disk_total   BIGINT NOT NULL DEFAULT 0,
-			load_1       DOUBLE NOT NULL DEFAULT 0,
-			load_5       DOUBLE NOT NULL DEFAULT 0,
-			load_15      DOUBLE NOT NULL DEFAULT 0,
-			recorded_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)`,
-		// otel_metrics table (MySQL runs one statement at a time)
-		`CREATE TABLE IF NOT EXISTS otel_metrics (
-			id         VARCHAR(255) PRIMARY KEY,
-			time       TIMESTAMP NOT NULL,
-			name       VARCHAR(255) NOT NULL,
-			service    VARCHAR(255) NOT NULL DEFAULT '',
-			source     VARCHAR(50) NOT NULL DEFAULT '',
-			type       VARCHAR(20) NOT NULL DEFAULT 'gauge',
-			value      DOUBLE NOT NULL DEFAULT 0,
-			labels     JSON,
-			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)`,
-	} {
-		db.ExecContext(ctx, q) // intentionally ignore "duplicate column" errors
+	for _, q := range mysqlUpgrades {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			var me *mysql.MySQLError
+			if errors.As(err, &me) && me.Number == 1060 { // ER_DUP_FIELDNAME
+				continue
+			}
+			return fmt.Errorf("%w in: %s", err, firstLine(q))
+		}
 	}
 	return nil
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i > 0 {
+		return s[:i]
+	}
+	return s
 }
 
 const mysqlSchema = `
@@ -247,7 +284,7 @@ CREATE TABLE IF NOT EXISTS gitops_sources (
     last_commit_sha       VARCHAR(64) NOT NULL DEFAULT '',
     last_content_hash     VARCHAR(64) NOT NULL DEFAULT '',
     last_status           VARCHAR(20) NOT NULL DEFAULT '',
-    last_error            TEXT NOT NULL DEFAULT '',
+    last_error            TEXT NOT NULL DEFAULT (''),
     created_by            VARCHAR(255) NOT NULL DEFAULT '',
     created_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_by            VARCHAR(255) NOT NULL DEFAULT '',
@@ -259,7 +296,7 @@ CREATE TABLE IF NOT EXISTS gitops_sync_events (
     source_id    VARCHAR(255) NOT NULL,
     commit_sha   VARCHAR(64) NOT NULL DEFAULT '',
     status       VARCHAR(20) NOT NULL,
-    message      TEXT NOT NULL DEFAULT '',
+    message      TEXT NOT NULL DEFAULT (''),
     triggered_by VARCHAR(255) NOT NULL DEFAULT '',
     started_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     finished_at  TIMESTAMP NULL,
@@ -290,7 +327,7 @@ CREATE TABLE IF NOT EXISTS storage_backends (
     provider   VARCHAR(100) NOT NULL DEFAULT 'minio',
     endpoint   TEXT NOT NULL,
     region     VARCHAR(100) NOT NULL DEFAULT 'us-east-1',
-    access_key TEXT NOT NULL DEFAULT '',
+    access_key TEXT NOT NULL DEFAULT (''),
     path_style TINYINT(1) NOT NULL DEFAULT 1,
     use_ssl    TINYINT(1) NOT NULL DEFAULT 1,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -317,7 +354,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     path       TEXT NOT NULL,
     trace_id   VARCHAR(255) NOT NULL DEFAULT '',
     client_ip  VARCHAR(255) NOT NULL DEFAULT '',
-    extra      TEXT NOT NULL DEFAULT '{}',
+    extra      TEXT NOT NULL DEFAULT ('{}'),
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -335,7 +372,7 @@ CREATE TABLE IF NOT EXISTS traces (
     name        VARCHAR(255) NOT NULL,
     duration_ms BIGINT NOT NULL,
     status      VARCHAR(20) NOT NULL,
-    error       TEXT NOT NULL DEFAULT '',
+    error       TEXT NOT NULL DEFAULT (''),
     created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -353,7 +390,7 @@ CREATE TABLE IF NOT EXISTS federation_peers (
     wg_endpoint   VARCHAR(255) NOT NULL,
     wg_public_key VARCHAR(255) NOT NULL,
     mesh_cidr     VARCHAR(64) NOT NULL,
-    allowed_ips   TEXT NOT NULL DEFAULT '',
+    allowed_ips   TEXT NOT NULL DEFAULT (''),
     status        VARCHAR(32) NOT NULL DEFAULT 'pending',
     last_seen     TIMESTAMP NULL,
     created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -362,7 +399,7 @@ CREATE TABLE IF NOT EXISTS federation_peers (
 CREATE TABLE IF NOT EXISTS node_labels (
     node_id   VARCHAR(36) NOT NULL,
     label_key VARCHAR(255) NOT NULL,
-    value     TEXT NOT NULL DEFAULT '',
+    value     TEXT NOT NULL DEFAULT (''),
     PRIMARY KEY (node_id, label_key)
 );
 
@@ -379,7 +416,7 @@ CREATE TABLE IF NOT EXISTS placement_history (
 CREATE TABLE IF NOT EXISTS node_groups (
     id          VARCHAR(36) PRIMARY KEY,
     name        VARCHAR(255) NOT NULL UNIQUE,
-    description TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT (''),
     created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -387,8 +424,8 @@ CREATE TABLE IF NOT EXISTS webhook_configs (
     id         VARCHAR(36) PRIMARY KEY,
     name       VARCHAR(255) NOT NULL,
     url        TEXT NOT NULL,
-    secret     TEXT NOT NULL DEFAULT '',
-    events     TEXT NOT NULL DEFAULT '[]',
+    secret     TEXT NOT NULL DEFAULT (''),
+    events     TEXT NOT NULL DEFAULT ('[]'),
     enabled    TINYINT NOT NULL DEFAULT 1,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -396,7 +433,7 @@ CREATE TABLE IF NOT EXISTS webhook_configs (
 CREATE TABLE IF NOT EXISTS scim_tokens (
     id          VARCHAR(36) PRIMARY KEY,
     token_hash  VARCHAR(64) NOT NULL UNIQUE,
-    description TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT (''),
     created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -409,7 +446,7 @@ CREATE TABLE IF NOT EXISTS node_group_members (
 CREATE TABLE IF NOT EXISTS network_policies (
     id          VARCHAR(36) PRIMARY KEY,
     name        VARCHAR(255) NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT (''),
     enabled     TINYINT NOT NULL DEFAULT 1,
     priority    INT NOT NULL DEFAULT 100,
     action      VARCHAR(16) NOT NULL DEFAULT 'deny',

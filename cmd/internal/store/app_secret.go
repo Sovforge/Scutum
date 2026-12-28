@@ -122,6 +122,6 @@ func (s *Store) DeleteAppSecret(ctx context.Context, name string) error {
 	if n == 0 {
 		return fmt.Errorf("secret %q not found", name)
 	}
-	s.db.ExecContext(ctx, fmt.Sprintf(`DELETE FROM secrets WHERE key = %s`, s.ph(1)), appSecretValueKey(name)) //nolint
+	s.db.ExecContext(ctx, fmt.Sprintf(`DELETE FROM secrets WHERE %s = %s`, s.ident("key"), s.ph(1)), appSecretValueKey(name)) //nolint
 	return nil
 }

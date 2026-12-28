@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"sync"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -131,6 +132,64 @@ func (s *Store) CurrentKMS() kms.Provider {
 
 // ph is a convenience shorthand for s.driver.Placeholder(n).
 func (s *Store) ph(n int) string { return s.driver.Placeholder(n) }
+
+// rebind rewrites a query written with ? placeholders for the store's
+// driver: $1, $2, … on PostgreSQL. The query must not contain a literal ?.
+func (s *Store) rebind(q string) string {
+	if _, ok := s.driver.(*PostgresDriver); !ok {
+		return q
+	}
+	var b strings.Builder
+	n := 0
+	for _, c := range q {
+		if c == '?' {
+			n++
+			fmt.Fprintf(&b, "$%d", n)
+			continue
+		}
+		b.WriteRune(c)
+	}
+	return b.String()
+}
+
+// dbTime prepares an RFC 3339 timestamp string for a TIMESTAMP column.
+// SQLite keeps the string as is (the stored format and the API output stay
+// unchanged); MySQL and PostgreSQL get a time.Time, because MySQL rejects
+// "2006-01-02T15:04:05Z" strings. Empty means NULL.
+func (s *Store) dbTime(v string) any {
+	if v == "" {
+		return nil
+	}
+	if _, ok := s.driver.(*SQLiteDriver); ok {
+		return v
+	}
+	if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+		return t.UTC()
+	}
+	return v
+}
+
+// insertIgnore turns "INSERT INTO t (...) VALUES (...)" into an insert that
+// silently skips rows that would violate a unique key, on every driver.
+func (s *Store) insertIgnore(q string) string {
+	switch s.driver.(type) {
+	case *MySQLDriver:
+		return strings.Replace(q, "INSERT INTO", "INSERT IGNORE INTO", 1)
+	case *PostgresDriver:
+		return s.rebind(q) + " ON CONFLICT DO NOTHING"
+	default:
+		return strings.Replace(q, "INSERT INTO", "INSERT OR IGNORE INTO", 1)
+	}
+}
+
+// ident quotes a column name that is a reserved word in MySQL ("key",
+// "condition"): backticks there, standard double quotes elsewhere.
+func (s *Store) ident(name string) string {
+	if _, ok := s.driver.(*MySQLDriver); ok {
+		return "`" + name + "`"
+	}
+	return `"` + name + `"`
+}
 
 // ---------------------------------------------------------------------------
 // Users
@@ -608,13 +667,13 @@ func (s *Store) SaveNodeStats(ctx context.Context, r NodeStatRecord) error {
 		s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7), s.ph(8), s.ph(9), s.ph(10))
 	if _, err := s.db.ExecContext(ctx, q,
 		r.ID, r.CPUPercent, r.MemUsed, r.MemTotal,
-		r.DiskUsed, r.DiskTotal, r.Load1, r.Load5, r.Load15, r.RecordedAt,
+		r.DiskUsed, r.DiskTotal, r.Load1, r.Load5, r.Load15, s.dbTime(r.RecordedAt),
 	); err != nil {
 		return err
 	}
 	// Prune rows older than 24 hours
 	cutoff := time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)
-	s.db.ExecContext(ctx, fmt.Sprintf(`DELETE FROM node_stats WHERE recorded_at < %s`, s.ph(1)), cutoff)
+	s.db.ExecContext(ctx, fmt.Sprintf(`DELETE FROM node_stats WHERE recorded_at < %s`, s.ph(1)), s.dbTime(cutoff))
 	return nil
 }
 
@@ -679,16 +738,19 @@ type AlertEvent struct {
 }
 
 func (s *Store) CreateAlertRule(ctx context.Context, r AlertRule) error {
-	q := fmt.Sprintf(`INSERT INTO alert_rules (id, name, condition, threshold, severity, enabled, silenced_until, created_at)
-		VALUES (%s,%s,%s,%s,%s,%s,%s,%s)`,
+	q := fmt.Sprintf(`INSERT INTO alert_rules (id, name, %s, threshold, severity, enabled, silenced_until, created_at)
+		VALUES (%s,%s,%s,%s,%s,%s,%s,%s)`, s.ident("condition"),
 		s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7), s.ph(8))
-	silenced := nullableString(r.SilencedUntil)
-	_, err := s.db.ExecContext(ctx, q, r.ID, r.Name, r.Condition, r.Threshold, r.Severity, boolToInt(r.Enabled), silenced, r.CreatedAt)
+	createdAt := r.CreatedAt
+	if createdAt == "" {
+		createdAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	_, err := s.db.ExecContext(ctx, q, r.ID, r.Name, r.Condition, r.Threshold, r.Severity, boolToInt(r.Enabled), s.dbTime(r.SilencedUntil), s.dbTime(createdAt))
 	return err
 }
 
 func (s *Store) ListAlertRules(ctx context.Context) ([]AlertRule, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, condition, threshold, severity, enabled, silenced_until, created_at FROM alert_rules ORDER BY created_at DESC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, `+s.ident("condition")+`, threshold, severity, enabled, silenced_until, created_at FROM alert_rules ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -711,10 +773,9 @@ func (s *Store) ListAlertRules(ctx context.Context) ([]AlertRule, error) {
 }
 
 func (s *Store) UpdateAlertRule(ctx context.Context, r AlertRule) error {
-	q := fmt.Sprintf(`UPDATE alert_rules SET name=%s, condition=%s, threshold=%s, severity=%s, enabled=%s, silenced_until=%s WHERE id=%s`,
-		s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7))
-	silenced := nullableString(r.SilencedUntil)
-	_, err := s.db.ExecContext(ctx, q, r.Name, r.Condition, r.Threshold, r.Severity, boolToInt(r.Enabled), silenced, r.ID)
+	q := fmt.Sprintf(`UPDATE alert_rules SET name=%s, %s=%s, threshold=%s, severity=%s, enabled=%s, silenced_until=%s WHERE id=%s`,
+		s.ph(1), s.ident("condition"), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7))
+	_, err := s.db.ExecContext(ctx, q, r.Name, r.Condition, r.Threshold, r.Severity, boolToInt(r.Enabled), s.dbTime(r.SilencedUntil), r.ID)
 	return err
 }
 
@@ -728,7 +789,7 @@ func (s *Store) DeleteAlertRule(ctx context.Context, id string) error {
 func (s *Store) InsertAlertEvent(ctx context.Context, e AlertEvent) error {
 	q := fmt.Sprintf(`INSERT INTO alert_events (id, rule_id, rule_name, severity, message, fired_at) VALUES (%s,%s,%s,%s,%s,%s)`,
 		s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6))
-	_, err := s.db.ExecContext(ctx, q, e.ID, e.RuleID, e.RuleName, e.Severity, e.Message, e.FiredAt)
+	_, err := s.db.ExecContext(ctx, q, e.ID, e.RuleID, e.RuleName, e.Severity, e.Message, s.dbTime(e.FiredAt))
 	return err
 }
 
@@ -744,19 +805,19 @@ func (s *Store) OpenAlertEvent(ctx context.Context, ruleID string) (AlertEvent, 
 
 func (s *Store) ResolveAlertEvent(ctx context.Context, eventID, resolvedAt string) error {
 	q := fmt.Sprintf(`UPDATE alert_events SET resolved_at=%s WHERE id=%s`, s.ph(1), s.ph(2))
-	_, err := s.db.ExecContext(ctx, q, resolvedAt, eventID)
+	_, err := s.db.ExecContext(ctx, q, s.dbTime(resolvedAt), eventID)
 	return err
 }
 
 func (s *Store) AcknowledgeAlertEvent(ctx context.Context, eventID, ackedAt string) error {
 	q := fmt.Sprintf(`UPDATE alert_events SET acknowledged_at=%s WHERE id=%s`, s.ph(1), s.ph(2))
-	_, err := s.db.ExecContext(ctx, q, ackedAt, eventID)
+	_, err := s.db.ExecContext(ctx, q, s.dbTime(ackedAt), eventID)
 	return err
 }
 
 func (s *Store) ListAlertEvents(ctx context.Context, limit int) ([]AlertEvent, error) {
 	q := fmt.Sprintf(`SELECT id, rule_id, rule_name, severity, message, fired_at,
-		COALESCE(resolved_at,''), COALESCE(acknowledged_at,'')
+		resolved_at, acknowledged_at
 		FROM alert_events ORDER BY fired_at DESC LIMIT %s`, s.ph(1))
 	rows, err := s.db.QueryContext(ctx, q, limit)
 	if err != nil {
@@ -766,9 +827,13 @@ func (s *Store) ListAlertEvents(ctx context.Context, limit int) ([]AlertEvent, e
 	var out []AlertEvent
 	for rows.Next() {
 		var e AlertEvent
-		if err := rows.Scan(&e.ID, &e.RuleID, &e.RuleName, &e.Severity, &e.Message, &e.FiredAt, &e.ResolvedAt, &e.AcknowledgedAt); err != nil {
+		// Nullable timestamps: COALESCE(x, '') would mix types, which
+		// PostgreSQL rejects.
+		var resolved, acked sql.NullString
+		if err := rows.Scan(&e.ID, &e.RuleID, &e.RuleName, &e.Severity, &e.Message, &e.FiredAt, &resolved, &acked); err != nil {
 			return nil, err
 		}
+		e.ResolvedAt, e.AcknowledgedAt = resolved.String, acked.String
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -801,20 +866,20 @@ func (s *Store) CreateFileTransfer(ctx context.Context, t FileTransfer) error {
 		VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)`,
 		s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7), s.ph(8), s.ph(9), s.ph(10), s.ph(11))
 	_, err := s.db.ExecContext(ctx, q, t.ID, t.TargetType, t.TargetID, t.NodeID, t.NodeName, t.Filename,
-		t.DestinationPath, t.Permissions, t.SizeBytes, t.Status, t.CreatedAt)
+		t.DestinationPath, t.Permissions, t.SizeBytes, t.Status, s.dbTime(t.CreatedAt))
 	return err
 }
 
 func (s *Store) UpdateFileTransferStatus(ctx context.Context, id, status, errMsg, completedAt string) error {
 	q := fmt.Sprintf(`UPDATE file_transfers SET status=%s, error=%s, completed_at=%s WHERE id=%s`,
 		s.ph(1), s.ph(2), s.ph(3), s.ph(4))
-	_, err := s.db.ExecContext(ctx, q, status, errMsg, nullableString(completedAt), id)
+	_, err := s.db.ExecContext(ctx, q, status, errMsg, s.dbTime(completedAt), id)
 	return err
 }
 
 func (s *Store) ListFileTransfers(ctx context.Context, limit int) ([]FileTransfer, error) {
 	q := fmt.Sprintf(`SELECT id, target_type, target_id, node_id, node_name, filename, destination_path,
-		permissions, size_bytes, status, error, created_at, COALESCE(completed_at,'')
+		permissions, size_bytes, status, COALESCE(error,''), created_at, completed_at
 		FROM file_transfers ORDER BY created_at DESC LIMIT %s`, s.ph(1))
 	rows, err := s.db.QueryContext(ctx, q, limit)
 	if err != nil {
@@ -824,23 +889,18 @@ func (s *Store) ListFileTransfers(ctx context.Context, limit int) ([]FileTransfe
 	var out []FileTransfer
 	for rows.Next() {
 		var t FileTransfer
+		var completed sql.NullString
 		if err := rows.Scan(&t.ID, &t.TargetType, &t.TargetID, &t.NodeID, &t.NodeName, &t.Filename, &t.DestinationPath,
-			&t.Permissions, &t.SizeBytes, &t.Status, &t.Error, &t.CreatedAt, &t.CompletedAt); err != nil {
+			&t.Permissions, &t.SizeBytes, &t.Status, &t.Error, &t.CreatedAt, &completed); err != nil {
 			return nil, err
 		}
+		t.CompletedAt = completed.String
 		out = append(out, t)
 	}
 	return out, rows.Err()
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
-
-func nullableString(s string) interface{} {
-	if s == "" {
-		return nil
-	}
-	return s
-}
 
 func boolToInt(b bool) int {
 	if b {

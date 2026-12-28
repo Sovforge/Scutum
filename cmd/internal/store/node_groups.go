@@ -116,10 +116,11 @@ func (s *Store) DeleteNodeGroup(ctx context.Context, id string) error {
 }
 
 func (s *Store) AddNodeToGroup(ctx context.Context, groupID, nodeID string) error {
-	_, err := s.db.ExecContext(ctx,
-		fmt.Sprintf(`INSERT INTO node_group_members (group_id,node_id) VALUES (%s,%s)
-		             ON CONFLICT DO NOTHING`, s.ph(1), s.ph(2)),
-		groupID, nodeID)
+	q := fmt.Sprintf(`INSERT INTO node_group_members (group_id,node_id) VALUES (%s,%s) ON CONFLICT DO NOTHING`, s.ph(1), s.ph(2))
+	if _, ok := s.driver.(*MySQLDriver); ok {
+		q = fmt.Sprintf(`INSERT IGNORE INTO node_group_members (group_id,node_id) VALUES (%s,%s)`, s.ph(1), s.ph(2))
+	}
+	_, err := s.db.ExecContext(ctx, q, groupID, nodeID)
 	return err
 }
 
