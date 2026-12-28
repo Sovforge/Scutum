@@ -91,13 +91,16 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # Sigstore-backed GitHub artifact attestation (queryable via `gh attestation verify`)
+      # Sigstore-backed GitHub artifact attestation, stored on GitHub and
+      # queryable via `gh attestation verify`. Not pushed to the registry:
+      # GHCR has no OCI referrers support, so a pushed attestation becomes a
+      # second tagged package version (sha256-<digest>) next to every release.
       - name: Attest image provenance
         uses: actions/attest-build-provenance@v2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
-          push-to-registry: true
+          push-to-registry: false
 
   # Scan the pushed image with grype. A critical vulnerability that has a fix
   # available fails the job, which blocks the GitHub release below.
