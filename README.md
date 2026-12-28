@@ -95,6 +95,8 @@ ACME_EMAIL=admin@example.com     # used for expiry notifications
 
 Scutum will provision and auto-renew a trusted certificate from Let's Encrypt on first start. Port 80 must be reachable from the internet for the HTTP-01 challenge. All plain-HTTP requests are automatically redirected to HTTPS.
 
+To use another ACME CA (ZeroSSL, an internal step-ca or Smallstep server, …) set `ACME_DIRECTORY_URL` to its directory URL, and `ACME_CA_FILE` to a PEM bundle if the CA's own HTTPS certificate isn't publicly trusted. Port 80 must then be reachable from that CA.
+
 ---
 
 ### 1. Launch the Hub (Public VPS)
@@ -564,6 +566,8 @@ Environment variables:
 | `ACME_EMAIL` | *(unset)* | Contact email for Let's Encrypt expiry notifications |
 | `ACME_STAGING` | `false` | Use Let's Encrypt staging environment |
 | `ACME_CACHE_DIR` | `$SECRETS_DIR/acme` | Directory for cached ACME certificates |
+| `ACME_DIRECTORY_URL` | *(Let's Encrypt)* | ACME directory of another CA; takes precedence over `ACME_STAGING` |
+| `ACME_CA_FILE` | *(unset)* | PEM bundle to trust for the ACME server's HTTPS certificate (private CAs) |
 | `AUDIT_ENABLED` | `false` | Set to `true` to enable the security audit log |
 | `AUDIT_RETENTION_DAYS` | `365` | Days to retain audit log entries (CRA recommends ≥ 1 year) |
 | `HEALER_INTERVAL` | `30s` | How often the mesh healer reconciles peer state (Go duration string) |

@@ -1141,11 +1141,14 @@ func main() {
 
 	acmeCfg := scutumacme.FromEnv(secretsDir)
 	if acmeCfg.Enabled() {
-		acmeMgr := scutumacme.New(acmeCfg)
+		acmeMgr, err := scutumacme.New(acmeCfg)
+		if err != nil {
+			logger.Fatal("acme setup failed", "error", err)
+		}
 		server.TLSConfig = acmeMgr.TLSConfig()
 		go func() {
 			logger.Info("ACME HTTP-01 challenge server starting", "addr", ":80")
-			if err := http.ListenAndServe(":80", acmeMgr.ChallengeHandler(acmeCfg.Domain)); !errors.Is(err, http.ErrServerClosed) { //nolint:gosec
+			if err := http.ListenAndServe(":80", acmeMgr.ChallengeHandler(acmeCfg.Domain, port)); !errors.Is(err, http.ErrServerClosed) { //nolint:gosec
 				logger.Error("acme http server failed", "error", err)
 			}
 		}()
