@@ -53,7 +53,19 @@ assert_contains     "ServiceAccount rendered"                "kind: ServiceAccou
 assert_contains     "ClusterRole rendered"                   "kind: ClusterRole"                         "$OUT"
 assert_contains     "ConfigMap rendered"                     "kind: ConfigMap"                           "$OUT"
 assert_contains     "API Service rendered"                   "kind: Service"                             "$OUT"
-assert_contains     "Default image tag"                      "ghcr.io/sovforge/scutum:latest"            "$OUT"
+APP_VERSION="$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$CHART/Chart.yaml")"
+assert_contains     "Default image tag is the appVersion"    "ghcr.io/sovforge/scutum:$APP_VERSION"      "$OUT"
+assert_contains     "Probes use HTTPS with the default TLS"  "scheme: HTTPS"                             "$OUT"
+assert_contains     "Pod rolls on config changes"            "checksum/config:"                          "$OUT"
+DEBUG="$(render t --set config.logLevel=debug)"
+if [ "$(echo "$OUT" | grep 'checksum/config:')" != "$(echo "$DEBUG" | grep 'checksum/config:')" ]; then
+  green "Config checksum changes with the config"; (( PASS++ )) || true
+else
+  red "Config checksum changes with the config"; (( FAIL++ )) || true
+fi
+NOTLS="$(render t --set tls.autoGenerate=false)"
+assert_contains     "Probes use HTTP when TLS is off"        "scheme: HTTP"                              "$NOTLS"
+assert_not_contains "No HTTPS probes when TLS is off"        "scheme: HTTPS"                             "$NOTLS"
 assert_contains     "Health liveness probe"                  "/api/health"                               "$OUT"
 assert_contains     "NET_ADMIN capability"                   "NET_ADMIN"                                 "$OUT"
 assert_contains     "WireGuard UDP port"                     "51820"                                     "$OUT"

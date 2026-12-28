@@ -225,18 +225,20 @@ The chart is published with every release to `oci://ghcr.io/sovforge/charts/scut
 
 ```bash
 # 1. Install (self-signed TLS cert generated automatically on first start).
-#    Omit --version for the latest release; from a checkout, use ./helm/scutum.
-helm install scutum oci://ghcr.io/sovforge/charts/scutum --version 0.2.1 \
+#    Add --version X.Y.Z to pin a release; from a checkout, use ./helm/scutum.
+helm install scutum oci://ghcr.io/sovforge/charts/scutum \
   --namespace scutum --create-namespace
 
-# 2. Get the API URL
-kubectl get svc scutum -n scutum
+# 2. Open the UI and complete the setup wizard. The API Service is ClusterIP
+#    by default, so port-forward to it:
+kubectl -n scutum port-forward svc/scutum 8080:8080
+#    then browse to https://localhost:8080
 
-# 3. Get the WireGuard endpoint (share with remote nodes)
+# 3. Get the WireGuard endpoint remote nodes connect to
 kubectl get svc scutum-wireguard -n scutum
 ```
 
-Open `https://<LoadBalancer-IP>:8080` and complete the setup wizard.
+To add Remotes, their setup must reach the hub's API and WireGuard port. Expose the API (`service.api.type: LoadBalancer` or NodePort, or `gateway.enabled`) and create join tokens from the UI opened at that address — tokens can't point at `localhost`. Join tokens tell Remotes to use the API's host for WireGuard too; when WireGuard has its own load balancer IP or is a NodePort, set `wireguard.publicEndpoint` (e.g. `203.0.113.20:51820`, or `<node-ip>:31820`).
 
 ### Common value overrides
 
@@ -566,6 +568,7 @@ Environment variables:
 | `ACME_EMAIL` | *(unset)* | Contact email for Let's Encrypt expiry notifications |
 | `ACME_STAGING` | `false` | Use Let's Encrypt staging environment |
 | `ACME_CACHE_DIR` | `$SECRETS_DIR/acme` | Directory for cached ACME certificates |
+| `WG_PUBLIC_ENDPOINT` | *(API host and WireGuard port)* | `host:port` Remotes dial for WireGuard, put into join tokens. Set it when WireGuard is reachable at a different address or port than the API (separate load balancer, NodePort, port forward) |
 | `ACME_DIRECTORY_URL` | *(Let's Encrypt)* | ACME directory of another CA; takes precedence over `ACME_STAGING` |
 | `ACME_CA_FILE` | *(unset)* | PEM bundle to trust for the ACME server's HTTPS certificate (private CAs) |
 | `AUDIT_ENABLED` | `false` | Set to `true` to enable the security audit log |

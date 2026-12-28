@@ -15,6 +15,9 @@ data:
   SECRETS_DIR: {{ .Values.config.secretsDir | quote }}
   CERT_FILE: {{ printf "%s/server.crt" .Values.config.secretsDir | quote }}
   KEY_FILE: {{ printf "%s/server.key" .Values.config.secretsDir | quote }}
+  {{- if .Values.wireguard.publicEndpoint }}
+  WG_PUBLIC_ENDPOINT: {{ .Values.wireguard.publicEndpoint | quote }}
+  {{- end }}
   {{- if .Values.config.pluginsDir }}
   PLUGINS_DIR: {{ .Values.config.pluginsDir | quote }}
   {{- end }}
