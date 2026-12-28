@@ -820,7 +820,7 @@ Scutum supports OIDC/OAuth2 login via external identity providers. Providers onl
 | Provider | Protocol | Environment variables |
 |---|---|---|
 | **Microsoft Entra ID** (Azure AD / Office 365) | OIDC | `SSO_MICROSOFT_CLIENT_ID`, `SSO_MICROSOFT_CLIENT_SECRET`, `SSO_MICROSOFT_TENANT_ID` |
-| **GitHub** | OAuth2 | `SSO_GITHUB_CLIENT_ID`, `SSO_GITHUB_CLIENT_SECRET` |
+| **GitHub** (github.com or GitHub Enterprise Server) | OAuth2 | `SSO_GITHUB_CLIENT_ID`, `SSO_GITHUB_CLIENT_SECRET`, optional `SSO_GITHUB_URL` (Enterprise Server only, e.g. `https://github.example.com`) |
 | **Authentik** | OIDC | `SSO_AUTHENTIK_CLIENT_ID`, `SSO_AUTHENTIK_CLIENT_SECRET`, `SSO_AUTHENTIK_ISSUER_URL` |
 | **Keycloak** | OIDC | `SSO_KEYCLOAK_CLIENT_ID`, `SSO_KEYCLOAK_CLIENT_SECRET`, `SSO_KEYCLOAK_ISSUER_URL` |
 | **Generic OIDC** | OIDC | `SSO_OIDC_CLIENT_ID`, `SSO_OIDC_CLIENT_SECRET`, `SSO_OIDC_ISSUER_URL`, `SSO_OIDC_NAME` |
@@ -849,11 +849,23 @@ SSO_REDIRECT_BASE_URL=https://scutum.example.com
 SSO_GITHUB_CLIENT_ID=<Client ID>
 SSO_GITHUB_CLIENT_SECRET=<Client secret>
 SSO_REDIRECT_BASE_URL=https://scutum.example.com
+# GitHub Enterprise Server only:
+# SSO_GITHUB_URL=https://github.example.com
 ```
+
+Scutum asks for the `read:user` and `user:email` scopes, and takes the email from the account's verified addresses only.
 
 ### Account linking
 
-On first SSO login, Scutum links the identity to an existing local account by email, or creates a new account automatically. Subsequent logins use the provider's subject ID for fast lookup.
+On first SSO login, Scutum links the identity to an existing local account with the same email, but **only if the provider says the email is verified**. Otherwise anyone who could put an admin's address on their profile would be signed in as that admin. The verification comes from:
+
+- **GitHub**: the address is marked verified in the account's email settings.
+- **Authentik, Keycloak, generic OIDC**: the ID token's `email_verified` claim is `true`.
+- **Microsoft Entra ID**: Entra sends no `email_verified`. Add the optional `xms_edov` claim to the ID token (App registration → Token configuration → Add optional claim → ID → `xms_edov`), which is `true` when the email's domain is verified by the user's tenant. Without it, Entra logins don't link to existing accounts.
+
+If the email isn't verified, or no account has it, Scutum creates a new account (adding `-2`, `-3`, … to the username if it's taken). New SSO accounts have **no roles**, so they can't see or change anything until an admin assigns one. Later logins find the account by the provider's subject ID. Successful and failed SSO logins are recorded in the audit log as `LOGIN_SUCCESS` / `LOGIN_FAILED` with `sso_provider`.
+
+> Anyone who can sign in to a configured provider can create a role-less account. On github.com that's any GitHub user, so restrict who can log in to the OAuth app if that matters (for example, an Enterprise Server instance or an OIDC provider in front of GitHub).
 
 ---
 

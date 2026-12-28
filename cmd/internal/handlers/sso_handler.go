@@ -3,19 +3,22 @@ package handlers
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
-	"golang.org/x/oauth2/github"
 
 	"scutum/cmd/internal/auth"
 	"scutum/cmd/internal/store"
@@ -25,6 +28,7 @@ import (
 type ssoStore interface {
 	UserByID(ctx context.Context, id string) (username string, err error)
 	UserByEmail(ctx context.Context, email string) (id, username string, err error)
+	UserByUsername(ctx context.Context, username string) (id, passwordHash string, err error)
 	UserBySSOIdentity(ctx context.Context, provider, subject string) (userID string, err error)
 	CreateUserWithEmail(ctx context.Context, id, username, email string) error
 	UpsertSSOIdentity(ctx context.Context, id, userID, provider, subject, email string) error
@@ -50,6 +54,22 @@ type ssoProvider struct {
 	Name string `json:"name"`
 	Icon string `json:"icon"`
 }
+
+// ssoIdentity is what a provider tells us about the person signing in.
+// EmailVerified is only true when the provider vouches that the person
+// controls Email; only then may the identity be linked to an existing
+// local account with that email.
+type ssoIdentity struct {
+	Subject       string
+	Email         string
+	EmailVerified bool
+	Name          string
+}
+
+// ssoStateCookie binds the OAuth state to the browser that started the
+// login, so a callback URL carrying someone else's code and state (login
+// CSRF) is rejected.
+const ssoStateCookie = "scutum_sso_state"
 
 func NewSSOHandler(store ssoStore, jwtSecret []byte) *SSOHandler {
 	h := &SSOHandler{
@@ -85,6 +105,15 @@ func buildProviders() []ssoProvider {
 	return out
 }
 
+func (h *SSOHandler) configured(provider string) bool {
+	for _, p := range h.providers {
+		if p.ID == provider {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *SSOHandler) HandleProviders(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if h.providers == nil {
@@ -96,13 +125,28 @@ func (h *SSOHandler) HandleProviders(w http.ResponseWriter, r *http.Request) {
 
 func (h *SSOHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	provider := r.PathValue("provider")
+	if !h.configured(provider) {
+		http.Error(w, "unknown provider", http.StatusBadRequest)
+		return
+	}
 	cfg, err := h.oauth2Config(r.Context(), provider, r)
 	if err != nil {
-		http.Error(w, "unknown provider", http.StatusBadRequest)
+		h.fail(w, r, provider, "provider_unavailable", err)
 		return
 	}
 
 	state := h.newState(provider)
+	http.SetCookie(w, &http.Cookie{
+		Name:     ssoStateCookie,
+		Value:    state,
+		Path:     "/api/auth/sso/",
+		MaxAge:   int((10 * time.Minute).Seconds()),
+		HttpOnly: true,
+		Secure:   strings.HasPrefix(redirectBase(r), "https://"),
+		// Lax, not Strict: the callback is a top-level redirect from the
+		// provider's site, which Strict would strip the cookie from.
+		SameSite: http.SameSiteLaxMode,
+	})
 	http.Redirect(w, r, cfg.AuthCodeURL(state, oauth2.AccessTypeOnline), http.StatusFound)
 }
 
@@ -111,32 +155,46 @@ func (h *SSOHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
 
-	if !h.validateState(state, provider) {
-		http.Error(w, "invalid state", http.StatusBadRequest)
+	cookie, cookieErr := r.Cookie(ssoStateCookie)
+	http.SetCookie(w, &http.Cookie{Name: ssoStateCookie, Value: "", Path: "/api/auth/sso/", MaxAge: -1, HttpOnly: true})
+
+	if !h.validateState(state, provider) || cookieErr != nil ||
+		subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(state)) != 1 {
+		h.fail(w, r, provider, "invalid_state", errors.New("state missing, expired or not issued to this browser"))
+		return
+	}
+
+	// The user declined, or the provider refused, at the consent screen.
+	if e := r.URL.Query().Get("error"); e != "" {
+		code := "provider_error"
+		if e == "access_denied" {
+			code = "access_denied"
+		}
+		h.fail(w, r, provider, code, fmt.Errorf("provider returned error %q", e))
 		return
 	}
 
 	cfg, err := h.oauth2Config(r.Context(), provider, r)
 	if err != nil {
-		http.Error(w, "unknown provider", http.StatusBadRequest)
+		h.fail(w, r, provider, "provider_unavailable", err)
 		return
 	}
 
 	token, err := cfg.Exchange(r.Context(), code)
 	if err != nil {
-		http.Error(w, "code exchange failed", http.StatusBadRequest)
+		h.fail(w, r, provider, "exchange_failed", err)
 		return
 	}
 
-	subject, email, name, err := h.userInfo(r.Context(), provider, cfg, token)
+	id, err := h.userInfo(r.Context(), provider, cfg, token)
 	if err != nil {
-		http.Error(w, "failed to get user info", http.StatusInternalServerError)
+		h.fail(w, r, provider, "userinfo_failed", err)
 		return
 	}
 
-	userID, username, err := h.resolveUser(r.Context(), provider, subject, email, name)
+	userID, username, err := h.resolveUser(r.Context(), provider, id)
 	if err != nil {
-		http.Error(w, "failed to resolve user", http.StatusInternalServerError)
+		h.fail(w, r, provider, "account_failed", err)
 		return
 	}
 
@@ -147,9 +205,10 @@ func (h *SSOHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 
 	jwt, err := auth.IssueJWT(userID, username, h.jwtSecret, ttl)
 	if err != nil {
-		http.Error(w, "failed to issue token", http.StatusInternalServerError)
+		h.fail(w, r, provider, "token_failed", err)
 		return
 	}
+	NewBaseHandler(nil).Audit("LOGIN_SUCCESS", r, "actor", username, "actor_id", userID, "sso_provider", provider)
 	emitWebhook(webhooks.EventSSOLogin, map[string]any{
 		"user_id": userID, "username": username, "provider": provider,
 	})
@@ -160,39 +219,76 @@ func (h *SSOHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/login#sso-token=%s", jwt), http.StatusFound)
 }
 
-func (h *SSOHandler) resolveUser(ctx context.Context, provider, subject, email, name string) (userID, username string, err error) {
-	userID, lookupErr := h.store.UserBySSOIdentity(ctx, provider, subject)
+// fail records a failed SSO login and sends the browser back to the login
+// page with a short reason code the page turns into a message. The detailed
+// error only goes to the audit log.
+func (h *SSOHandler) fail(w http.ResponseWriter, r *http.Request, provider, code string, err error) {
+	NewBaseHandler(nil).Audit("LOGIN_FAILED", r, "sso_provider", provider, "reason", code, "error", err.Error())
+	http.Redirect(w, r, "/login#sso-error="+url.QueryEscape(code), http.StatusFound)
+}
+
+func (h *SSOHandler) resolveUser(ctx context.Context, provider string, id ssoIdentity) (userID, username string, err error) {
+	userID, lookupErr := h.store.UserBySSOIdentity(ctx, provider, id.Subject)
 	if lookupErr == nil {
 		username, err = h.store.UserByID(ctx, userID)
 		return
 	}
-	if lookupErr != sql.ErrNoRows {
+	if !errors.Is(lookupErr, sql.ErrNoRows) {
 		err = lookupErr
 		return
 	}
 
+	// Link to an existing local account only when the provider has verified
+	// the email. Otherwise anyone who can put an admin's address on their
+	// GitHub/IdP profile would be signed in as that admin.
+	email := ""
+	if id.EmailVerified {
+		email = strings.TrimSpace(id.Email)
+	}
 	if email != "" {
 		var existingID string
 		existingID, username, lookupErr = h.store.UserByEmail(ctx, email)
 		if lookupErr == nil {
 			userID = existingID
-			err = h.store.UpsertSSOIdentity(ctx, uuid.New().String(), userID, provider, subject, email)
+			err = h.store.UpsertSSOIdentity(ctx, uuid.New().String(), userID, provider, id.Subject, email)
 			return
 		}
-		if lookupErr != sql.ErrNoRows {
+		if !errors.Is(lookupErr, sql.ErrNoRows) {
 			err = lookupErr
 			return
 		}
 	}
 
 	userID = uuid.New().String()
-	username = usernameFromNameEmail(name, email, provider, subject)
+	username, err = h.freeUsername(ctx, usernameFromNameEmail(id.Name, id.Email, provider, id.Subject))
+	if err != nil {
+		return
+	}
 	if err = h.store.CreateUserWithEmail(ctx, userID, username, email); err != nil {
 		return
 	}
 	emitUserCreated(userID, username, "sso")
-	err = h.store.UpsertSSOIdentity(ctx, uuid.New().String(), userID, provider, subject, email)
+	err = h.store.UpsertSSOIdentity(ctx, uuid.New().String(), userID, provider, id.Subject, email)
 	return
+}
+
+// freeUsername returns base, or base with a numeric suffix, whichever is
+// not taken yet. Two people called "Alex" both get an account.
+func (h *SSOHandler) freeUsername(ctx context.Context, base string) (string, error) {
+	for i := 1; i <= 100; i++ {
+		candidate := base
+		if i > 1 {
+			candidate = fmt.Sprintf("%s-%d", base, i)
+		}
+		_, _, err := h.store.UserByUsername(ctx, candidate)
+		if errors.Is(err, sql.ErrNoRows) {
+			return candidate, nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("no free username for %q", base)
 }
 
 func usernameFromNameEmail(name, email, provider, subject string) string {
@@ -200,14 +296,7 @@ func usernameFromNameEmail(name, email, provider, subject string) string {
 		return sanitizeUsername(name)
 	}
 	if email != "" {
-		at := 0
-		for i, c := range email {
-			if c == '@' {
-				at = i
-				break
-			}
-		}
-		if at > 0 {
+		if at := strings.IndexByte(email, '@'); at > 0 {
 			return sanitizeUsername(email[:at])
 		}
 		return sanitizeUsername(email)
@@ -233,177 +322,223 @@ func sanitizeUsername(s string) string {
 	return string(out)
 }
 
-func (h *SSOHandler) userInfo(ctx context.Context, provider string, cfg *oauth2.Config, token *oauth2.Token) (subject, email, name string, err error) {
+func (h *SSOHandler) userInfo(ctx context.Context, provider string, cfg *oauth2.Config, token *oauth2.Token) (ssoIdentity, error) {
 	if provider == "github" {
 		return h.githubUserInfo(ctx, cfg, token)
 	}
 	return h.oidcUserInfo(ctx, provider, cfg, token)
 }
 
-func (h *SSOHandler) githubUserInfo(ctx context.Context, cfg *oauth2.Config, token *oauth2.Token) (subject, email, name string, err error) {
-	client := cfg.Client(ctx, token)
+// githubURLs returns the web base (for OAuth) and the REST API base.
+// SSO_GITHUB_URL points at a GitHub Enterprise Server instance; it
+// defaults to github.com.
+func githubURLs() (web, api string) {
+	web = strings.TrimRight(os.Getenv("SSO_GITHUB_URL"), "/")
+	if web == "" || web == "https://github.com" {
+		return "https://github.com", "https://api.github.com"
+	}
+	return web, web + "/api/v3"
+}
 
-	var userResp struct {
+func githubGet(client *http.Client, url string, out any) error {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GET %s: %s", url, resp.Status)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func (h *SSOHandler) githubUserInfo(ctx context.Context, cfg *oauth2.Config, token *oauth2.Token) (ssoIdentity, error) {
+	client := cfg.Client(ctx, token)
+	_, api := githubURLs()
+
+	var user struct {
 		ID    int64  `json:"id"`
 		Login string `json:"login"`
 		Name  string `json:"name"`
-		Email string `json:"email"`
 	}
-	r, err := client.Get("https://api.github.com/user")
-	if err != nil {
-		return
+	if err := githubGet(client, api+"/user", &user); err != nil {
+		return ssoIdentity{}, err
 	}
-	defer r.Body.Close()
-	if err = json.NewDecoder(r.Body).Decode(&userResp); err != nil {
-		return
+	if user.ID == 0 {
+		return ssoIdentity{}, errors.New("GitHub returned no user id")
 	}
-	subject = fmt.Sprintf("%d", userResp.ID)
-	name = userResp.Name
-	if name == "" {
-		name = userResp.Login
+	id := ssoIdentity{Subject: fmt.Sprintf("%d", user.ID), Name: user.Name}
+	if id.Name == "" {
+		id.Name = user.Login
 	}
-	email = userResp.Email
 
-	if email == "" {
-		var emails []struct {
-			Email   string `json:"email"`
-			Primary bool   `json:"primary"`
-		}
-		er, err2 := client.Get("https://api.github.com/user/emails")
-		if err2 == nil {
-			defer er.Body.Close()
-			if json.NewDecoder(er.Body).Decode(&emails) == nil {
-				for _, e := range emails {
-					if e.Primary {
-						email = e.Email
-						break
-					}
-				}
+	// The profile's public email carries no verification flag, so the
+	// email always comes from /user/emails: the primary address if it is
+	// verified, otherwise any verified one.
+	var emails []struct {
+		Email    string `json:"email"`
+		Primary  bool   `json:"primary"`
+		Verified bool   `json:"verified"`
+	}
+	if err := githubGet(client, api+"/user/emails", &emails); err == nil {
+		for _, e := range emails {
+			if e.Verified && (e.Primary || id.Email == "") {
+				id.Email, id.EmailVerified = e.Email, true
 			}
 		}
 	}
-	return
+	return id, nil
 }
 
-func (h *SSOHandler) oidcUserInfo(ctx context.Context, provider string, cfg *oauth2.Config, token *oauth2.Token) (subject, email, name string, err error) {
+// msMultiTenant reports whether the Entra ID tenant setting accepts users
+// from more than one tenant. Discovery for these returns the templated
+// issuer https://login.microsoftonline.com/{tenantid}/v2.0, which never
+// matches the URL it was fetched from, and each token's issuer names the
+// user's own tenant.
+func msMultiTenant(tenant string) bool {
+	switch strings.ToLower(tenant) {
+	case "common", "organizations", "consumers":
+		return true
+	}
+	return false
+}
+
+func msTenant() string {
+	if t := os.Getenv("SSO_MICROSOFT_TENANT_ID"); t != "" {
+		return t
+	}
+	return "common"
+}
+
+// discover fetches the provider's OIDC discovery document.
+func discover(ctx context.Context, provider string) (*gooidc.Provider, error) {
 	issuerURL := issuerURLForProvider(provider)
-	oidcProvider, err := gooidc.NewProvider(ctx, issuerURL)
+	if issuerURL == "" {
+		return nil, fmt.Errorf("no issuer URL configured for %s", provider)
+	}
+	if provider == "microsoft" && msMultiTenant(msTenant()) {
+		ctx = gooidc.InsecureIssuerURLContext(ctx, "https://login.microsoftonline.com/{tenantid}/v2.0")
+	}
+	return gooidc.NewProvider(ctx, issuerURL)
+}
+
+func (h *SSOHandler) oidcUserInfo(ctx context.Context, provider string, cfg *oauth2.Config, token *oauth2.Token) (ssoIdentity, error) {
+	oidcProvider, err := discover(ctx, provider)
 	if err != nil {
-		return
+		return ssoIdentity{}, err
 	}
 
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok {
-		err = fmt.Errorf("no id_token in response")
-		return
+		return ssoIdentity{}, errors.New("no id_token in response")
 	}
 
-	verifier := oidcProvider.Verifier(&gooidc.Config{ClientID: cfg.ClientID})
+	multiTenant := provider == "microsoft" && msMultiTenant(msTenant())
+	verifier := oidcProvider.Verifier(&gooidc.Config{ClientID: cfg.ClientID, SkipIssuerCheck: multiTenant})
 	idToken, err := verifier.Verify(ctx, rawIDToken)
 	if err != nil {
-		return
+		return ssoIdentity{}, err
 	}
 
 	var claims struct {
-		Sub   string `json:"sub"`
-		Email string `json:"email"`
-		Name  string `json:"name"`
+		Sub           string `json:"sub"`
+		Email         string `json:"email"`
+		EmailVerified any    `json:"email_verified"`
+		Name          string `json:"name"`
+		TenantID      string `json:"tid"`
+		// Entra ID sends no email_verified; xms_edov (an optional claim)
+		// says the email's domain is verified by the user's tenant.
+		DomainVerified any `json:"xms_edov"`
 	}
-	if err = idToken.Claims(&claims); err != nil {
-		return
+	if err := idToken.Claims(&claims); err != nil {
+		return ssoIdentity{}, err
 	}
-	subject = claims.Sub
-	email = claims.Email
-	name = claims.Name
-	return
+	if multiTenant {
+		// The issuer check was skipped above, so check it here: it must
+		// be Microsoft's issuer for the tenant named in the token.
+		want := "https://login.microsoftonline.com/" + claims.TenantID + "/v2.0"
+		if claims.TenantID == "" || idToken.Issuer != want {
+			return ssoIdentity{}, fmt.Errorf("unexpected issuer %q", idToken.Issuer)
+		}
+	}
+	if claims.Sub == "" {
+		return ssoIdentity{}, errors.New("id_token has no subject")
+	}
+	verified := truthy(claims.EmailVerified)
+	if provider == "microsoft" {
+		verified = truthy(claims.DomainVerified)
+	}
+	return ssoIdentity{
+		Subject:       claims.Sub,
+		Email:         claims.Email,
+		EmailVerified: verified && claims.Email != "",
+		Name:          claims.Name,
+	}, nil
+}
+
+// truthy accepts a JSON boolean or the string "true"/"1"; some IdPs send
+// boolean claims as strings.
+func truthy(v any) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case string:
+		return t == "true" || t == "1"
+	}
+	return false
 }
 
 func (h *SSOHandler) oauth2Config(ctx context.Context, provider string, r *http.Request) (*oauth2.Config, error) {
 	redirectURI := redirectBase(r) + "/api/auth/sso/" + provider + "/callback"
 
+	var clientID, clientSecret string
 	switch provider {
 	case "microsoft":
-		tenantID := os.Getenv("SSO_MICROSOFT_TENANT_ID")
-		if tenantID == "" {
-			tenantID = "common"
-		}
-		issuerURL := fmt.Sprintf("https://login.microsoftonline.com/%s/v2.0", tenantID)
-		oidcProvider, err := gooidc.NewProvider(ctx, issuerURL)
-		if err != nil {
-			return nil, err
-		}
-		return &oauth2.Config{
-			ClientID:     os.Getenv("SSO_MICROSOFT_CLIENT_ID"),
-			ClientSecret: os.Getenv("SSO_MICROSOFT_CLIENT_SECRET"),
-			Endpoint:     oidcProvider.Endpoint(),
-			RedirectURL:  redirectURI,
-			Scopes:       []string{gooidc.ScopeOpenID, "email", "profile"},
-		}, nil
-
+		clientID, clientSecret = os.Getenv("SSO_MICROSOFT_CLIENT_ID"), os.Getenv("SSO_MICROSOFT_CLIENT_SECRET")
 	case "github":
+		web, _ := githubURLs()
 		return &oauth2.Config{
 			ClientID:     os.Getenv("SSO_GITHUB_CLIENT_ID"),
 			ClientSecret: os.Getenv("SSO_GITHUB_CLIENT_SECRET"),
-			Endpoint:     github.Endpoint,
-			RedirectURL:  redirectURI,
-			Scopes:       []string{"read:user", "user:email"},
+			Endpoint: oauth2.Endpoint{
+				AuthURL:  web + "/login/oauth/authorize",
+				TokenURL: web + "/login/oauth/access_token",
+			},
+			RedirectURL: redirectURI,
+			Scopes:      []string{"read:user", "user:email"},
 		}, nil
-
 	case "authentik":
-		issuerURL := os.Getenv("SSO_AUTHENTIK_ISSUER_URL")
-		oidcProvider, err := gooidc.NewProvider(ctx, issuerURL)
-		if err != nil {
-			return nil, err
-		}
-		return &oauth2.Config{
-			ClientID:     os.Getenv("SSO_AUTHENTIK_CLIENT_ID"),
-			ClientSecret: os.Getenv("SSO_AUTHENTIK_CLIENT_SECRET"),
-			Endpoint:     oidcProvider.Endpoint(),
-			RedirectURL:  redirectURI,
-			Scopes:       []string{gooidc.ScopeOpenID, "email", "profile"},
-		}, nil
-
+		clientID, clientSecret = os.Getenv("SSO_AUTHENTIK_CLIENT_ID"), os.Getenv("SSO_AUTHENTIK_CLIENT_SECRET")
 	case "keycloak":
-		issuerURL := os.Getenv("SSO_KEYCLOAK_ISSUER_URL")
-		oidcProvider, err := gooidc.NewProvider(ctx, issuerURL)
-		if err != nil {
-			return nil, err
-		}
-		return &oauth2.Config{
-			ClientID:     os.Getenv("SSO_KEYCLOAK_CLIENT_ID"),
-			ClientSecret: os.Getenv("SSO_KEYCLOAK_CLIENT_SECRET"),
-			Endpoint:     oidcProvider.Endpoint(),
-			RedirectURL:  redirectURI,
-			Scopes:       []string{gooidc.ScopeOpenID, "email", "profile"},
-		}, nil
-
+		clientID, clientSecret = os.Getenv("SSO_KEYCLOAK_CLIENT_ID"), os.Getenv("SSO_KEYCLOAK_CLIENT_SECRET")
 	case "oidc":
-		issuerURL := os.Getenv("SSO_OIDC_ISSUER_URL")
-		oidcProvider, err := gooidc.NewProvider(ctx, issuerURL)
-		if err != nil {
-			return nil, err
-		}
-		return &oauth2.Config{
-			ClientID:     os.Getenv("SSO_OIDC_CLIENT_ID"),
-			ClientSecret: os.Getenv("SSO_OIDC_CLIENT_SECRET"),
-			Endpoint:     oidcProvider.Endpoint(),
-			RedirectURL:  redirectURI,
-			Scopes:       []string{gooidc.ScopeOpenID, "email", "profile"},
-		}, nil
-
+		clientID, clientSecret = os.Getenv("SSO_OIDC_CLIENT_ID"), os.Getenv("SSO_OIDC_CLIENT_SECRET")
 	default:
 		return nil, fmt.Errorf("unknown provider: %s", provider)
 	}
+
+	oidcProvider, err := discover(ctx, provider)
+	if err != nil {
+		return nil, err
+	}
+	return &oauth2.Config{
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		Endpoint:     oidcProvider.Endpoint(),
+		RedirectURL:  redirectURI,
+		Scopes:       []string{gooidc.ScopeOpenID, "email", "profile"},
+	}, nil
 }
 
 func issuerURLForProvider(provider string) string {
 	switch provider {
 	case "microsoft":
-		tenantID := os.Getenv("SSO_MICROSOFT_TENANT_ID")
-		if tenantID == "" {
-			tenantID = "common"
-		}
-		return fmt.Sprintf("https://login.microsoftonline.com/%s/v2.0", tenantID)
+		return fmt.Sprintf("https://login.microsoftonline.com/%s/v2.0", msTenant())
 	case "authentik":
 		return os.Getenv("SSO_AUTHENTIK_ISSUER_URL")
 	case "keycloak":
@@ -415,7 +550,7 @@ func issuerURLForProvider(provider string) string {
 
 func redirectBase(r *http.Request) string {
 	if base := os.Getenv("SSO_REDIRECT_BASE_URL"); base != "" {
-		return base
+		return strings.TrimRight(base, "/")
 	}
 	scheme := "https"
 	if r.TLS == nil {

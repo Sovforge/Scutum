@@ -10,6 +10,18 @@ import Callout from '../../components/ui/Callout/Callout'
 import { ApiError, getSSOProviders, login, setToken, type SSOProvider } from '../../lib/api'
 import styles from './Login.module.css'
 
+// Reason codes the SSO callback sends back as #sso-error=<code>.
+const SSO_ERRORS: Record<string, string> = {
+  access_denied: 'Sign-in was cancelled at the identity provider.',
+  invalid_state: 'The sign-in link expired or was opened in a different browser. Please try again.',
+  provider_unavailable: 'The identity provider could not be reached. Please try again later.',
+  provider_error: 'The identity provider refused the sign-in.',
+  exchange_failed: 'The identity provider did not accept the sign-in. Please try again.',
+  userinfo_failed: 'Could not read your profile from the identity provider.',
+  account_failed: 'Signed in, but your Scutum account could not be set up. Contact an administrator.',
+  token_failed: 'Signed in, but no session could be issued. Please try again.',
+}
+
 function Login() {
   const navigate = useNavigate()
   const [identity, setIdentity] = useState('')
@@ -30,6 +42,11 @@ function Login() {
       setToken(token)
       navigate('/dashboard', { replace: true })
       return
+    }
+    if (hash.startsWith('#sso-error=')) {
+      const code = decodeURIComponent(hash.slice('#sso-error='.length))
+      history.replaceState(null, '', window.location.pathname + window.location.search)
+      setError(SSO_ERRORS[code] ?? 'Single sign-on failed. Please try again.')
     }
     getSSOProviders()
       .then(setSsoProviders)

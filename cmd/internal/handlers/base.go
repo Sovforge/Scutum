@@ -105,19 +105,38 @@ func (h *BaseHandler) Audit(action string, r *http.Request, args ...any) {
 		actorID = claims.UserID
 	}
 
+	// Callers that know the actor better than the request context does
+	// (logins, where nobody is authenticated yet) pass "actor"/"actor_id"
+	// themselves. Use theirs instead of adding a second, empty copy: JSON
+	// log consumers would otherwise see the key twice and may keep the
+	// empty one.
 	attrs := []any{
-		"method",    r.Method,
-		"path",      r.URL.Path,
-		"trace_id",  trace.ID,
+		"method", r.Method,
+		"path", r.URL.Path,
+		"trace_id", trace.ID,
 		"client_ip", r.RemoteAddr,
-		"actor",     actor,
-		"actor_id",  actorID,
+	}
+	if !hasKey(args, "actor") {
+		attrs = append(attrs, "actor", actor)
+	}
+	if !hasKey(args, "actor_id") {
+		attrs = append(attrs, "actor_id", actorID)
 	}
 	attrs = append(attrs, args...)
 
 	// Logger.Audit writes to the audit log file and calls AppendAudit once.
 	// Do NOT call AppendAudit separately — that would double-record every event.
 	h.Logger.Audit(action, attrs...)
+}
+
+// hasKey reports whether the slog-style key/value list kv contains key.
+func hasKey(kv []any, key string) bool {
+	for i := 0; i+1 < len(kv); i += 2 {
+		if kv[i] == key {
+			return true
+		}
+	}
+	return false
 }
 
 type HandlerFunc func(w http.ResponseWriter, r *http.Request)
