@@ -8,6 +8,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- **A hub no longer accepts requests signed with its own proxy key as admin** (#129). Every Remote holds that key (it is part of every join token), so any Remote could call any hub API with admin rights. Only Remotes now trust signed requests, made with their hub's key; `POST /api/network/register-endpoint` checks the signature itself. Upgrade hubs promptly.
+- `POST /api/nodes` requires `nodes:admin` (#110). The operator role could register nodes, which were approved immediately when approval wasn't required.
+- Plugin routes require authentication: `plugins:read` for GET/HEAD, `plugins:write` otherwise. They were public (#112).
+
+### Added
+- **Direct peer-to-peer mesh** (#114): edges connect to each other directly and fall back to the hub relay when no direct path opens. Direct peering is turned off while network policies are active, because they are enforced on the hub. `GET /api/mesh/status` shows each peer's path.
+- **One-time join tokens** (#115): create a token on the hub's Nodes page and paste it into a Remote's setup wizard, instead of copying four values by hand in each direction.
+- **Docker API version negotiation and Podman support** (#120): works with Docker 20.10+ and Podman 4+ (through its Docker-compatible API). `DOCKER_HOST` is honoured and Docker/Podman sockets are auto-detected. `GET /api/docker/engine` and the Containers page show each node's engine. Compose deployments use `docker compose`, `docker-compose` or `podman compose`, whichever is installed.
+- **Encrypted SQLite** (#113): `DB_ENCRYPTION=true` encrypts the database file at rest with a KMS-sealed key in `$SECRETS_DIR/db.key`. Existing databases are converted on first start.
+- **Workload placement policies** (#128): deploy a Compose stack by required/preferred labels, node types, node groups, free CPU/memory and affinity/anti-affinity, instead of choosing a node. Includes a dry run (`POST /api/docker/placement/dry-run`) and placement history.
+- **Ansible dynamic inventory** (#127): `GET /api/ansible/inventory` (API-key auth, mesh IPs as `ansible_host`), a downloadable inventory script, and Settings → Ansible. Scutum serves the inventory only; it doesn't run playbooks.
+- **Distributed tracing across the mesh** (#111): hub-to-node relays carry W3C `traceparent`, so hub and node spans join into one trace.
+- **Plugin examples** for Rust, TinyGo and AssemblyScript in `PluginGuide.md` (#112), each built and run against the host.
+- **Webhook events:** all 11 documented events are now sent, including `node.enrolled`, `user.created` and `auth.sso_login` (#105).
+- Release images are scanned for vulnerabilities, with a weekly rescan of `:latest` (#106).
+
+### Changed
+- The image includes the Docker Compose CLI, so Compose deployments work inside the container; it grows from about 52 MB to 144 MB (#120). It is built with Go 1.26 (#119).
+- **Plugin ABI:** route handlers' return value is sent as the response body, and `kv_get` returns a packed `(ptr << 32) | len` like `http_request`. Plugins calling `kv_get` need rebuilding (#112).
+- `DATA_DIR` and `SECRETS_DIR` default to `./data` and `./secrets` as documented; installs that used `../data` or `../secrets` keep them, with a warning (#109).
+- The "combined" install type is gone; combined installs become hubs on first start (#116).
+- Each release publishes one GHCR package version instead of two: the provenance attestation stays on GitHub (#126).
+- Compose deployments run under their own Compose project (`?project=` or the placement workload name) instead of all sharing one called `tmp` (#128).
+
+### Fixed
+- Join tokens failed in the Remote's setup ("Key is not the correct length or format"): WireGuard public keys were stored with a trailing newline. Stored keys are cleaned up on startup (#122).
+- Remote setup hung and failed with only "Setup failed. Please try again." when the hub's address didn't resolve (e.g. a `.local` name). It now fails fast with the reason, and setup failures are logged (#124).
+- The plugin host: a second plugin couldn't be loaded, plugins stopped answering after garbage collection, reloading a plugin failed, and uploaded plugins vanished on restart (#112).
+- `LOG_LEVEL` ignored `warn` and `error` (#109).
+- The hub's proxy key, shown as hex, was decoded as base64 in Remote setup, so hub-signed requests to the Remote failed (#115).
+- README corrections: image name (#104), NAT roaming (#107), operator status phases (#108).
+
 ---
 
 ## [0.1.0] — 2026-10-25
