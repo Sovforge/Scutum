@@ -465,6 +465,8 @@ Cloud-managed services offer convenience but introduce vendor lock-in, reliance 
 ### Multi-Runtime Workload Deployment
 Scutum supports deploying declarative stacks using a **GitOps workflow**. Simply point the control plane to your repository, and the agents will reconcile the state of your **Docker** (Compose-style) and **Kubernetes** (Pod/Manifest) workloads directly through the mesh.
 
+Each source is polled on its interval (and can be triggered by a push webhook), cloned with `git` (included in the image; install it when running Scutum directly on a host), and its manifest applied when it changes. For private HTTPS repositories, set a username and token on the source: they're sent as an HTTP `Authorization` header, never stored in the clone or shown in errors. Each Compose source runs as its own Compose project, `gitops-<first 8 characters of the source ID>`. Only the manifest file is applied, so relative paths inside it (bind mounts, `env_file`, `build`) don't resolve against the repository.
+
 ### Workload Placement
 
 Instead of picking a node for every Compose deployment, give the hub a **placement policy** and let it choose. In the UI: **Containers → Deploy → Placement policy**. Via the API: send JSON to `POST /api/docker/deploy-compose`.
