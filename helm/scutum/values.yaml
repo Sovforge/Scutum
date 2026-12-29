@@ -62,6 +62,11 @@ wireguard:
   # remote nodes (use service.wireguard.type: LoadBalancer or NodePort).
   enabled: true
   port: 51820
+  # Where remote nodes reach WireGuard, as host:port. Join tokens use the
+  # API's host and the port above by default, which is wrong when the
+  # WireGuard Service has its own load balancer IP or is a NodePort.
+  # Example: 203.0.113.20:51820, or <node-ip>:31820 for a NodePort.
+  publicEndpoint: ""
 
 ## Container engine socket mount for container management features.
 ## Disabled by default — mounting the socket grants significant privileges.
@@ -165,7 +170,7 @@ livenessProbe:
   httpGet:
     path: /api/health
     port: api
-    # scheme: HTTPS  # uncomment when tls.autoGenerate or tls.existingSecret is set
+    # scheme is HTTPS when TLS is on (tls.autoGenerate or tls.existingSecret), else HTTP; set it to override.
   initialDelaySeconds: 15
   periodSeconds: 30
   timeoutSeconds: 5
@@ -175,7 +180,6 @@ readinessProbe:
   httpGet:
     path: /api/health
     port: api
-    # scheme: HTTPS
   initialDelaySeconds: 10
   periodSeconds: 10
   timeoutSeconds: 3

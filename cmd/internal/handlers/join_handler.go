@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	gosync "sync"
@@ -175,6 +176,18 @@ func (h *JoinHandler) HandleCreateToken(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "failed to generate token", http.StatusInternalServerError)
 		return
 	}
+	// Remotes dial WireGuard at the API host by default. When WireGuard is
+	// exposed elsewhere (its own load balancer IP, a NodePort, a port
+	// forward), WG_PUBLIC_ENDPOINT says where.
+	wgEndpoint := net.JoinHostPort(hubURL.Hostname(), strconv.Itoa(wgCfg.Port))
+	if ep := strings.TrimSpace(os.Getenv("WG_PUBLIC_ENDPOINT")); ep != "" {
+		host, port, err := net.SplitHostPort(ep)
+		if p, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || p < 1 || p > 65535 {
+			http.Error(w, "WG_PUBLIC_ENDPOINT must be host:port", http.StatusInternalServerError)
+			return
+		}
+		wgEndpoint = ep
+	}
 	expires := time.Now().Add(jointoken.TTL).UTC()
 	tok := jointoken.Token{
 		ID:            uuid.New().String(),
@@ -182,7 +195,7 @@ func (h *JoinHandler) HandleCreateToken(w http.ResponseWriter, r *http.Request) 
 		Expires:       expires.Unix(),
 		HubAPI:        "https://" + hubURL.Host,
 		HubCertSHA256: h.certFingerprint(),
-		HubEndpoint:   net.JoinHostPort(hubURL.Hostname(), strconv.Itoa(wgCfg.Port)),
+		HubEndpoint:   wgEndpoint,
 		HubPublicKey:  strings.TrimSpace(hub.PublicKey), // hubs set up before this fix stored it with a newline
 		HubAllowedIPs: subnet,
 		HubAPIAddress: hub.Address,

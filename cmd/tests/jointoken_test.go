@@ -189,6 +189,16 @@ func TestJoinTokenContents(t *testing.T) {
 	}
 }
 
+// WireGuard exposed somewhere other than the API host (its own load
+// balancer, a NodePort): WG_PUBLIC_ENDPOINT goes into the token instead.
+func TestJoinTokenUsesWGPublicEndpoint(t *testing.T) {
+	t.Setenv("WG_PUBLIC_ENDPOINT", "198.51.100.7:31820")
+	h, _, _ := newJoinTestHub(t)
+	if tok := createJoinToken(t, h); tok.HubEndpoint != "198.51.100.7:31820" {
+		t.Fatalf("HubEndpoint = %q", tok.HubEndpoint)
+	}
+}
+
 func TestJoinRedeemsOnce(t *testing.T) {
 	h, s, added := newJoinTestHub(t)
 	tok := createJoinToken(t, h)
