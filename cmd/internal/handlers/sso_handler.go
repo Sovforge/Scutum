@@ -33,6 +33,7 @@ type ssoStore interface {
 	CreateUserWithEmail(ctx context.Context, id, username, email string) error
 	UpsertSSOIdentity(ctx context.Context, id, userID, provider, subject, email string) error
 	GetSystemSettings(ctx context.Context) (store.SystemSettings, error)
+	GetLoginState(ctx context.Context, userID string) (store.LoginState, error)
 }
 
 type SSOHandler struct {
@@ -195,6 +196,10 @@ func (h *SSOHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	userID, username, err := h.resolveUser(r.Context(), provider, id)
 	if err != nil {
 		h.fail(w, r, provider, "account_failed", err)
+		return
+	}
+	if st, err := h.store.GetLoginState(r.Context(), userID); err != nil || st.Locked {
+		h.fail(w, r, provider, "account_locked", fmt.Errorf("account %s is locked", username))
 		return
 	}
 

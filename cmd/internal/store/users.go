@@ -12,6 +12,7 @@ type UserRecord struct {
 	Username     string
 	PasswordHash string
 	CreatedAt    time.Time
+	Locked       bool
 }
 
 type APIKeyRecord struct {
@@ -23,7 +24,7 @@ type APIKeyRecord struct {
 
 func (s *Store) ListUsers(ctx context.Context) ([]UserRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, username, password_hash, created_at FROM users ORDER BY created_at`)
+		`SELECT id, username, password_hash, created_at, COALESCE(locked,0) FROM users ORDER BY created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -32,9 +33,11 @@ func (s *Store) ListUsers(ctx context.Context) ([]UserRecord, error) {
 	var out []UserRecord
 	for rows.Next() {
 		var u UserRecord
-		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.CreatedAt); err != nil {
+		var locked int
+		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.CreatedAt, &locked); err != nil {
 			return nil, err
 		}
+		u.Locked = locked != 0
 		out = append(out, u)
 	}
 	return out, rows.Err()

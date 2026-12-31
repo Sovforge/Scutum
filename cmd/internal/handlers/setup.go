@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	cryptorand "crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ type setupStore interface {
 	SetInstallType(ctx context.Context, t store.InstallType) error
 	CreateUser(ctx context.Context, id, username, passwordHash string) error
 	AssignRole(ctx context.Context, userID, roleID string) error
+	CreateRecoveryCodes(ctx context.Context, userID string, codeHashes []string) error
 	SetSecret(ctx context.Context, key string, value []byte) error
 	GetSecret(ctx context.Context, key string) ([]byte, error)
 	SetWireGuardPrivateKey(ctx context.Context, ifaceName string, privateKey []byte) error
@@ -45,6 +47,17 @@ type SetupHandler struct {
 	configPath string
 	APIPort    string // set by main so the local node record has the right host:port
 	onComplete func(provider kms.Provider)
+
+	// setupCode must accompany POST /setup (see SetSetupCode). Without it,
+	// whoever reached a fresh instance first could set it up and own it.
+	setupCode     string
+	setupCodePath string
+}
+
+// SetSetupCode sets the one-time code POST /setup requires; path is the
+// file it was written to, removed once setup succeeds.
+func (h *SetupHandler) SetSetupCode(code, path string) {
+	h.setupCode, h.setupCodePath = code, path
 }
 
 func NewSetupHandler(store setupStore, configPath string, onComplete func(kms.Provider)) *SetupHandler {
@@ -118,6 +131,9 @@ type setupRequest struct {
 	// JoinToken, on a remote install, fills in the hub settings and enrolls
 	// this node with the hub once its WireGuard key exists.
 	JoinToken string `json:"join_token,omitempty"`
+	// SetupCode is the one-time code printed in the log at first start
+	// (and in $SECRETS_DIR/setup-code).
+	SetupCode string `json:"setup_code"`
 }
 
 type wireGuardSetupResult struct {
@@ -128,13 +144,17 @@ type wireGuardSetupResult struct {
 }
 
 type setupResponse struct {
-	Message        string                  `json:"message"`
-	AdminID        string                  `json:"admin_id"`
-	KMSProvider    string                  `json:"kms_provider"`
-	InstallType    string                  `json:"install_type"`
-	WireGuard      *wireGuardSetupResult   `json:"wireguard,omitempty"`
-	RecoveryShares []string                `json:"recovery_shares,omitempty"`
-	Join           *jointoken.JoinResponse `json:"join,omitempty"`
+	Message        string                `json:"message"`
+	AdminID        string                `json:"admin_id"`
+	KMSProvider    string                `json:"kms_provider"`
+	InstallType    string                `json:"install_type"`
+	WireGuard      *wireGuardSetupResult `json:"wireguard,omitempty"`
+	RecoveryShares []string              `json:"recovery_shares,omitempty"`
+	// AdminRecoveryCodes are the new admin's single-use password recovery
+	// codes, shown once: the only way to reset a forgotten password
+	// without another admin.
+	AdminRecoveryCodes []string                `json:"admin_recovery_codes,omitempty"`
+	Join               *jointoken.JoinResponse `json:"join,omitempty"`
 }
 
 func (h *SetupHandler) HandleStatus(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +164,10 @@ func (h *SetupHandler) HandleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]bool{"complete": complete})
+	json.NewEncoder(w).Encode(map[string]bool{
+		"complete":            complete,
+		"setup_code_required": !complete && h.setupCode != "",
+	})
 }
 
 func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
@@ -167,6 +190,16 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 	var req setupRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	if h.setupCode != "" && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.SetupCode)), []byte(h.setupCode)) != 1 {
+		NewBaseHandler(nil).Audit("SETUP_REJECTED", r, "reason", "invalid_setup_code")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		json.NewEncoder(w).Encode(map[string]string{
+			"error":   "invalid_setup_code",
+			"message": "The setup code is missing or wrong. It is printed in this instance's log at startup and stored in its secrets directory (setup-code).",
+		})
 		return
 	}
 
@@ -354,6 +387,7 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	adminID := ""
+	var adminRecoveryCodes []string
 	if req.InstallType != string(store.InstallRemote) {
 		hash, err := auth.HashPassword(req.Admin.Password)
 		if err != nil {
@@ -368,6 +402,20 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := h.store.AssignRole(r.Context(), adminID, "role_admin"); err != nil {
 			handlerInternalErr(w, r, "assign admin role", err)
+			return
+		}
+		hashes := make([]string, auth.RecoveryCodeCount)
+		adminRecoveryCodes = make([]string, auth.RecoveryCodeCount)
+		for i := range hashes {
+			plain, hashed, err := auth.GenerateRecoveryCode()
+			if err != nil {
+				handlerInternalErr(w, r, "generate recovery codes", err)
+				return
+			}
+			adminRecoveryCodes[i], hashes[i] = plain, hashed
+		}
+		if err := h.store.CreateRecoveryCodes(r.Context(), adminID, hashes); err != nil {
+			handlerInternalErr(w, r, "store recovery codes", err)
 			return
 		}
 	}
@@ -422,16 +470,22 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 		h.onComplete(provider)
 	}
 
+	if h.setupCodePath != "" {
+		os.Remove(h.setupCodePath)
+	}
+	h.setupCode = ""
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(setupResponse{
-		Message:        "setup complete",
-		AdminID:        adminID,
-		KMSProvider:    cfg.Provider,
-		InstallType:    req.InstallType,
-		WireGuard:      wgResult,
-		RecoveryShares: recoveryShares,
-		Join:           joined,
+		Message:            "setup complete",
+		AdminID:            adminID,
+		KMSProvider:        cfg.Provider,
+		InstallType:        req.InstallType,
+		WireGuard:          wgResult,
+		RecoveryShares:     recoveryShares,
+		AdminRecoveryCodes: adminRecoveryCodes,
+		Join:               joined,
 	})
 }
 

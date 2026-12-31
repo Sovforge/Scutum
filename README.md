@@ -131,7 +131,7 @@ Open the UI in your browser (accept the self-signed cert warning):
 https://<your-vps-ip>:8080
 ```
 
-Complete the setup wizard on first launch.
+Complete the setup wizard on first launch. It asks for the **setup code** the hub prints in its log at startup (`docker logs scutum`, also in `$SECRETS_DIR/setup-code`): only someone who can see the server's log or files can set it up. At the end it shows the admin's **recovery codes** — save them; they are the only way to reset a forgotten password without another admin.
 
 ---
 
@@ -155,7 +155,7 @@ docker run -d \
   ghcr.io/sovforge/scutum:latest
 ```
 
-Open the agent's setup wizard at `https://<laptop-ip>:8081`. Leave it on the **Mesh** step for now — it needs values from the hub.
+Open the agent's setup wizard at `https://<laptop-ip>:8081` and enter the setup code from its log. Leave it on the **Mesh** step for now — it needs values from the hub.
 
 ---
 
@@ -229,7 +229,8 @@ The chart is published with every release to `oci://ghcr.io/sovforge/charts/scut
 helm install scutum oci://ghcr.io/sovforge/charts/scutum \
   --namespace scutum --create-namespace
 
-# 2. Open the UI and complete the setup wizard. The API Service is ClusterIP
+# 2. Open the UI and complete the setup wizard; it asks for the setup code from
+#    `kubectl -n scutum logs scutum-0`. The API Service is ClusterIP
 #    by default, so port-forward to it:
 kubectl -n scutum port-forward svc/scutum 8080:8080
 #    then browse to https://localhost:8080
@@ -589,6 +590,9 @@ Environment variables:
 | `ACME_EMAIL` | *(unset)* | Contact email for Let's Encrypt expiry notifications |
 | `ACME_STAGING` | `false` | Use Let's Encrypt staging environment |
 | `ACME_CACHE_DIR` | `$SECRETS_DIR/acme` | Directory for cached ACME certificates |
+| `SETUP_CODE` | *(generated)* | One-time code first-run setup requires. By default a random one is generated, printed in the log and stored in `$SECRETS_DIR/setup-code` until setup completes; set it for automated setups |
+| `TRUSTED_PROXIES` | *(unset)* | Comma-separated proxy IPs/CIDRs whose `X-Forwarded-For` is believed for rate limiting. Unset: the header is ignored and the connection's address is used |
+| `METRICS_TOKEN` | *(unset — public)* | Bearer token required to read `/api/metrics` |
 | `WG_PUBLIC_ENDPOINT` | *(API host and WireGuard port)* | `host:port` Remotes dial for WireGuard, put into join tokens. Set it when WireGuard is reachable at a different address or port than the API (separate load balancer, NodePort, port forward) |
 | `ACME_DIRECTORY_URL` | *(Let's Encrypt)* | ACME directory of another CA; takes precedence over `ACME_STAGING` |
 | `ACME_CA_FILE` | *(unset)* | PEM bundle to trust for the ACME server's HTTPS certificate (private CAs) |
@@ -741,6 +745,28 @@ The report covers:
 | **Security** | Encryption algorithms, auth methods, rate limiting status, audit retention |
 | **Key management** | Hub HMAC key and WireGuard config presence |
 | **Incidents** | All failed/denied audit events with actor, IP, and path |
+## 📈 Metrics (Prometheus / Grafana)
+
+Every node serves Prometheus metrics at `/api/metrics`: requests by method, route pattern and status (`scutum_http_requests_total`), node CPU / memory / disk (`scutum_node_*_percent`), mesh size and health (`scutum_mesh_nodes_total`, `scutum_mesh_nodes_healthy`), sync latency and self-healing checks. The endpoint is public by default; set `METRICS_TOKEN` to require it as a bearer token:
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: scutum
+    scheme: https
+    metrics_path: /api/metrics
+    tls_config:
+      insecure_skip_verify: true   # or ca_file: for Scutum's certificate
+    authorization:
+      credentials: <METRICS_TOKEN>
+    static_configs:
+      - targets: ["scutum.example.com:8080"]
+```
+
+A ready-made Grafana dashboard for these metrics is in [`contrib/grafana/scutum-dashboard.json`](contrib/grafana/scutum-dashboard.json) (Dashboards → Import).
+
+---
+
 ## 🔔 Webhook Notifications
 
 Scutum can POST a signed JSON payload to any HTTP endpoint when key mesh events occur. Subscribe to `*` to receive every event.
@@ -754,7 +780,7 @@ Scutum can POST a signed JSON payload to any HTTP endpoint when key mesh events 
 | `node.online` | A node reported offline completes a fresh handshake again | `node_id`, `public_key`, `endpoint` |
 | `healer.service_restart` | The healer restarts a failing service | `service`, `success`, `error` |
 | `audit.critical` | A security-critical action is audited (see below) | `action`, `outcome`, `actor`, `actor_id`, `client_ip`, `path`, `details` |
-| `user.created` | A user account is created by registration, an admin, SCIM or a first SSO login | `user_id`, `username`, `source` (`register`, `admin`, `scim`, `sso`) |
+| `user.created` | A user account is created by an admin, SCIM or a first SSO login | `user_id`, `username`, `source` (`admin`, `scim`, `sso`) |
 | `auth.sso_login` | A user signs in through SSO | `user_id`, `username`, `provider` |
 | `certificate.expiring` | A TLS certificate is within the expiry warning window (checked daily) | `role`, `subject`, `not_after`, `days_remaining` |
 | `alert.fired` | An alert rule starts firing | `rule_id`, `rule_name`, `severity`, `message` |
@@ -844,6 +870,16 @@ curl -X POST /api/audit/forwarders \
 ```
 
 Scutum will POST a batch of up to 500 recent audit entries to the URL every 30 seconds. Toggle forwarders on/off with `PUT /api/audit/forwarders/{id}` setting `"enabled": false`.
+## 🔑 Sign-in protection
+
+- **No self-registration.** Accounts are created by an admin (Settings → Users), SCIM, or a first SSO login.
+- **Failed logins back off, then lock.** Every 5 failed logins for an account (wrong password or authenticator code, from any address) make it wait — 1 minute, then 5 minutes. The third time, the account is **locked**: it can't sign in by password or SSO, or reset its password. Only an admin can unlock it (Settings → Users → unlock), which sets a new password (generated and shown once, or chosen by the admin). Events: `LOGIN_FAILED`, `ACCOUNT_LOCKED`, `ACCOUNT_UNLOCKED`.
+- **Password reset needs a recovery code.** Forgot password works with one of the account's single-use recovery codes (the first admin gets them at setup; users create theirs under Account → Recovery codes). An authenticator code alone can't reset a password. Without codes, an admin resets it.
+- **Rate limits** count requests per client address. Behind a reverse proxy, set `TRUSTED_PROXIES` so the client's address is taken from `X-Forwarded-For`; otherwise that header is ignored (any client could set it).
+- **First-run setup needs the setup code** from the instance's log, so nobody else who reaches a fresh instance first can claim it.
+
+---
+
 ## 🔐 Single Sign-On (SSO)
 
 Scutum supports OIDC/OAuth2 login via external identity providers. Providers only appear on the login page when they are configured — unconfigured providers are invisible to users.

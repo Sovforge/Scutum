@@ -6,6 +6,9 @@ import (
 	"runtime/debug"
 )
 
+// Version is set at build time: -ldflags "-X scutum/cmd/internal/handlers.Version=v1.2.3".
+var Version = "dev"
+
 type versionResponse struct {
 	Version string `json:"version"`
 	Build   string `json:"build"`
@@ -14,8 +17,8 @@ type versionResponse struct {
 
 func VersionHandler(w http.ResponseWriter, r *http.Request) {
 	resp := versionResponse{
-		Version: "v0.9.1",
-		Build:   "2026.04",
+		Version: Version,
+		Build:   "",
 		Commit:  "unknown",
 	}
 
@@ -28,7 +31,7 @@ func VersionHandler(w http.ResponseWriter, r *http.Request) {
 				resp.Build = s.Value[:7]
 			}
 		}
-		if info.Main.Version != "" && info.Main.Version != "(devel)" {
+		if Version == "dev" && info.Main.Version != "" && info.Main.Version != "(devel)" {
 			resp.Version = info.Main.Version
 		}
 	}

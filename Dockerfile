@@ -6,13 +6,15 @@ COPY frontend/ ./
 RUN npm run build
 
 FROM golang:1.26-alpine AS builder
+# Set by the release workflow (the tag); shown by /api/version.
+ARG VERSION=dev
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=frontend /app/frontend/dist/ ./cmd/api/dist/
 RUN CGO_ENABLED=0 go build \
-    -ldflags="-s -w" \
+    -ldflags="-s -w -X scutum/cmd/internal/handlers.Version=${VERSION}" \
     -o scutum ./cmd/api
 
 FROM golang:1.26-alpine AS sbom

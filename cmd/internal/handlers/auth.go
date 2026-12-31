@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/skip2/go-qrcode"
@@ -28,6 +30,8 @@ type authStore interface {
 	CountRemainingRecoveryCodes(ctx context.Context, userID string) (int, error)
 	GetSystemSettings(ctx context.Context) (store.SystemSettings, error)
 	UserActive(userID string) (bool, error)
+	GetLoginState(ctx context.Context, userID string) (store.LoginState, error)
+	SaveLoginState(ctx context.Context, userID string, st store.LoginState) error
 }
 
 type AuthHandler struct {
@@ -130,11 +134,26 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	loginState, err := h.store.GetLoginState(r.Context(), id)
+	if err != nil {
+		http.Error(w, "login unavailable", http.StatusInternalServerError)
+		return
+	}
+	if loginState.Locked {
+		NewBaseHandler(nil).Audit("LOGIN_FAILED", r, "username", req.Username, "reason", "account_locked")
+		writeAuthError(w, http.StatusForbidden, "account_locked", "This account is locked after repeated failed logins. An administrator has to unlock it.")
+		return
+	}
+	if wait := loginState.RetryAfter - time.Now().Unix(); wait > 0 {
+		NewBaseHandler(nil).Audit("LOGIN_FAILED", r, "username", req.Username, "reason", "backoff")
+		w.Header().Set("Retry-After", strconv.FormatInt(wait, 10))
+		writeAuthError(w, http.StatusTooManyRequests, "too_many_attempts", fmt.Sprintf("Too many failed logins. Try again in %d seconds.", wait))
+		return
+	}
+
 	ok, err := auth.VerifyPassword(req.Password, hash)
 	if err != nil || !ok {
-		base := NewBaseHandler(nil)
-		base.Audit("LOGIN_FAILED", r, "username", req.Username, "reason", "invalid_password")
-		http.Error(w, "invalid credentials", http.StatusUnauthorized)
+		h.loginFailed(w, r, id, req.Username, "invalid_password", loginState)
 		return
 	}
 
@@ -160,11 +179,12 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !auth.VerifyTOTP(totpSecret, req.TOTPCode) {
-			base := NewBaseHandler(nil)
-			base.Audit("LOGIN_FAILED", r, "username", req.Username, "reason", "invalid_totp")
-			http.Error(w, "invalid credentials", http.StatusUnauthorized)
+			h.loginFailed(w, r, id, req.Username, "invalid_totp", loginState)
 			return
 		}
+	}
+	if loginState != (store.LoginState{}) {
+		h.store.SaveLoginState(r.Context(), id, store.LoginState{}) //nolint:errcheck
 	}
 
 	settings, err := h.store.GetSystemSettings(r.Context())
@@ -420,53 +440,45 @@ func (h *AuthHandler) HandleForgotPassword(w http.ResponseWriter, r *http.Reques
 	var req struct {
 		Username     string `json:"username"`
 		NewPassword  string `json:"new_password"`
-		RecoveryCode string `json:"recovery_code,omitempty"`
-		TOTPCode     string `json:"totp_code,omitempty"`
+		RecoveryCode string `json:"recovery_code"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
-	if req.Username == "" || req.NewPassword == "" {
-		http.Error(w, "username and new_password are required", http.StatusBadRequest)
+	if req.Username == "" || req.NewPassword == "" || req.RecoveryCode == "" {
+		http.Error(w, "username, new_password and recovery_code are required", http.StatusBadRequest)
 		return
 	}
 	if len(req.NewPassword) < 12 {
 		http.Error(w, "password must be at least 12 characters", http.StatusBadRequest)
 		return
 	}
-	if req.RecoveryCode == "" && req.TOTPCode == "" {
-		http.Error(w, "recovery_code or totp_code is required", http.StatusBadRequest)
-		return
-	}
 
+	// A recovery code (64 random bits, single use) is the only way to
+	// reset a password without an admin. A 6-digit authenticator code is
+	// not: it's guessable, and it's meant as a second factor next to the
+	// password, not a replacement for it. Every failure gets the same
+	// answer, so this can't be used to find out which accounts exist.
+	fail := func(reason string) {
+		base := NewBaseHandler(nil)
+		base.Audit("PASSWORD_RESET_FAILED", r, "username", req.Username, "reason", reason)
+		http.Error(w, "invalid credentials", http.StatusUnauthorized)
+	}
 	userID, _, err := h.store.UserByUsername(r.Context(), req.Username)
 	if err != nil {
-		// Return the same error regardless to avoid username enumeration.
-		http.Error(w, "invalid credentials", http.StatusUnauthorized)
+		fail("unknown_user")
 		return
 	}
-
-	if req.RecoveryCode != "" {
-		codeHash := auth.HashRecoveryCode(req.RecoveryCode)
-		if err := h.store.UseRecoveryCode(r.Context(), userID, codeHash); err != nil {
-			base := NewBaseHandler(nil)
-			base.Audit("PASSWORD_RESET_FAILED", r, "username", req.Username, "reason", "invalid_recovery_code")
-			http.Error(w, "invalid credentials", http.StatusUnauthorized)
-			return
-		}
-	} else {
-		totpSecret, totpEnabled, _ := h.store.GetUserTOTP(r.Context(), userID)
-		if !totpEnabled {
-			http.Error(w, "MFA is not enabled for this account; use a recovery code", http.StatusBadRequest)
-			return
-		}
-		if !auth.VerifyTOTP(totpSecret, req.TOTPCode) {
-			base := NewBaseHandler(nil)
-			base.Audit("PASSWORD_RESET_FAILED", r, "username", req.Username, "reason", "invalid_totp")
-			http.Error(w, "invalid credentials", http.StatusUnauthorized)
-			return
-		}
+	// A locked account stays locked until an admin unlocks it: a reset
+	// would otherwise undo the lock.
+	if st, err := h.store.GetLoginState(r.Context(), userID); err != nil || st.Locked {
+		fail("account_locked")
+		return
+	}
+	if err := h.store.UseRecoveryCode(r.Context(), userID, auth.HashRecoveryCode(req.RecoveryCode)); err != nil {
+		fail("invalid_recovery_code")
+		return
 	}
 
 	newHash, err := auth.HashPassword(req.NewPassword)
@@ -534,4 +546,27 @@ func (h *AuthHandler) HandleRegenerateRecoveryCodes(w http.ResponseWriter, r *ht
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"recovery_codes": plainCodes})
+}
+
+// loginFailed records a failed password or authenticator code for an
+// account and answers the client; see login_guard.go for the policy.
+func (h *AuthHandler) loginFailed(w http.ResponseWriter, r *http.Request, userID, username, reason string, st store.LoginState) {
+	base := NewBaseHandler(nil)
+	base.Audit("LOGIN_FAILED", r, "username", username, "reason", reason)
+	next, lockedNow := registerLoginFailure(st, time.Now())
+	if err := h.store.SaveLoginState(r.Context(), userID, next); err != nil && handlerLogger != nil {
+		handlerLogger.Error("saving failed-login state failed", "user_id", userID, "error", err)
+	}
+	if lockedNow {
+		base.Audit("ACCOUNT_LOCKED", r, "username", username, "actor_id", userID)
+		writeAuthError(w, http.StatusForbidden, "account_locked", "This account is locked after repeated failed logins. An administrator has to unlock it.")
+		return
+	}
+	http.Error(w, "invalid credentials", http.StatusUnauthorized)
+}
+
+func writeAuthError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]string{"error": code, "message": message})
 }

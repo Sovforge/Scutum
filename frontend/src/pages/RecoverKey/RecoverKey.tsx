@@ -74,7 +74,7 @@ function RecoverKey() {
         setNotice('Share accepted. The next key holder can sign in and submit theirs.')
       }
     } catch (err) {
-      if (err instanceof ApiError && err.message === 'totp_required') {
+      if (err instanceof ApiError && err.code === 'totp_required') {
         setTotpRequired(true)
         setError('Enter the code from your authenticator app as well.')
       } else {

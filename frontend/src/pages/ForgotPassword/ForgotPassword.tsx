@@ -1,6 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
-import { KeyRound, ShieldCheck } from 'lucide-react'
 import AuthShell from '../AuthShell/AuthShell'
 import Button from '../../components/ui/Button/Button'
 import TextField from '../../components/ui/TextField/TextField'
@@ -8,8 +7,6 @@ import PasswordField from '../../components/ui/PasswordField/PasswordField'
 import Callout from '../../components/ui/Callout/Callout'
 import { ApiError, forgotPassword } from '../../lib/api'
 import styles from './ForgotPassword.module.css'
-
-type Method = 'recovery' | 'totp'
 
 function passwordStrength(pw: string) {
   let score = 0
@@ -23,10 +20,8 @@ function passwordStrength(pw: string) {
 
 function ForgotPassword() {
   const [step, setStep] = useState<1 | 2>(1)
-  const [method, setMethod] = useState<Method>('recovery')
   const [username, setUsername] = useState('')
   const [recoveryCode, setRecoveryCode] = useState('')
-  const [totpCode, setTotpCode] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [error, setError] = useState('')
@@ -37,7 +32,7 @@ function ForgotPassword() {
   const canSubmit =
     newPassword.length >= 12 &&
     newPassword === confirm &&
-    (method === 'recovery' ? recoveryCode.trim().length > 0 : totpCode.length === 6)
+    recoveryCode.trim().length > 0
 
   function nextStep(e: FormEvent) {
     e.preventDefault()
@@ -62,8 +57,7 @@ function ForgotPassword() {
       await forgotPassword({
         username,
         new_password: newPassword,
-        recovery_code: method === 'recovery' ? recoveryCode.trim() : undefined,
-        totp_code: method === 'totp' ? totpCode : undefined,
+        recovery_code: recoveryCode.trim(),
       })
       setSuccess(true)
     } catch (e) {
@@ -90,7 +84,7 @@ function ForgotPassword() {
     <AuthShell
       eyebrow="Access Control"
       title="Reset password."
-      subtitle="Use a recovery code or your authenticator app to regain access."
+      subtitle="Use one of your recovery codes to set a new password. No codes? Ask an administrator to reset it."
     >
       {error && <Callout variant="danger">{error}</Callout>}
 
@@ -105,25 +99,6 @@ function ForgotPassword() {
             autoComplete="username"
           />
 
-          <div className={styles.methodGroup}>
-            <button
-              type="button"
-              className={method === 'recovery' ? `${styles.methodOpt} ${styles.methodOptActive}` : styles.methodOpt}
-              onClick={() => setMethod('recovery')}
-            >
-              <KeyRound size={14} />
-              Recovery code
-            </button>
-            <button
-              type="button"
-              className={method === 'totp' ? `${styles.methodOpt} ${styles.methodOptActive}` : styles.methodOpt}
-              onClick={() => setMethod('totp')}
-            >
-              <ShieldCheck size={14} />
-              Authenticator app
-            </button>
-          </div>
-
           <Button type="submit" block>
             Continue
           </Button>
@@ -133,31 +108,17 @@ function ForgotPassword() {
         </form>
       ) : (
         <form onSubmit={submit}>
-          {method === 'recovery' ? (
-            <TextField
-              label="Recovery code"
-              id="recoveryCode"
-              value={recoveryCode}
-              onChange={(e) => setRecoveryCode(e.target.value)}
-              placeholder="xxxx-xxxx-xxxx-xxxx"
-              autoComplete="off"
-              spellCheck={false}
-              hint="Enter one of the codes you saved when you created your account."
-              disabled={loading}
-            />
-          ) : (
-            <TextField
-              label="Authenticator code"
-              id="totpCode"
-              inputMode="numeric"
-              maxLength={6}
-              value={totpCode}
-              onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
-              placeholder="000000"
-              autoComplete="one-time-code"
-              disabled={loading}
-            />
-          )}
+          <TextField
+            label="Recovery code"
+            id="recoveryCode"
+            value={recoveryCode}
+            onChange={(e) => setRecoveryCode(e.target.value)}
+            placeholder="xxxx-xxxx-xxxx-xxxx"
+            autoComplete="off"
+            spellCheck={false}
+            hint="One of the recovery codes you saved. Each code works once."
+            disabled={loading}
+          />
 
           <PasswordField
             label="New password"

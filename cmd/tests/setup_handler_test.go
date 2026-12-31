@@ -59,6 +59,10 @@ func (m *mockSetupStore) CreateUser(ctx context.Context, id, username, passwordH
 	return nil
 }
 
+func (m *mockSetupStore) CreateRecoveryCodes(ctx context.Context, userID string, codeHashes []string) error {
+	return nil
+}
+
 func (m *mockSetupStore) AssignRole(ctx context.Context, userID, roleID string) error {
 	if err, ok := m.errors["AssignRole"]; ok {
 		return err

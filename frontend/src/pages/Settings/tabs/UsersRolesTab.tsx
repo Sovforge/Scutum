@@ -1,5 +1,5 @@
 import { useEffect, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
-import { Pencil, Plus, Shield, Trash2, Users } from 'lucide-react'
+import { LockOpen, Pencil, Plus, Shield, Trash2, Users } from 'lucide-react'
 import Badge from '../../../components/ui/Badge/Badge'
 import Button from '../../../components/ui/Button/Button'
 import TextField from '../../../components/ui/TextField/TextField'
@@ -17,6 +17,7 @@ import {
   createUser,
   deleteRole,
   deleteUser,
+  unlockUser,
   listRoles,
   listUsers,
   updateRole,
@@ -164,6 +165,19 @@ function UsersRolesTab({
     }
   }
 
+  const [unlocked, setUnlocked] = useState<{ username: string; password: string } | null>(null)
+
+  async function unlock(u: UserRecord) {
+    try {
+      const res = await unlockUser(u.id)
+      await loadUsers()
+      setUnlocked({ username: u.username, password: res.password ?? '' })
+      toast(`${u.username} unlocked`)
+    } catch (e) {
+      toast(e instanceof ApiError ? e.message : 'Unlock failed', 'danger')
+    }
+  }
+
   async function removeUser(u: UserRecord) {
     setDeletingUserId(u.id)
     try {
@@ -282,6 +296,21 @@ function UsersRolesTab({
           </form>
         )}
 
+        {unlocked && (
+          <Callout variant="warning">
+            <strong>{unlocked.username}</strong> is unlocked.
+            {unlocked.password ? (
+              <>
+                {' '}Their new password is <code>{unlocked.password}</code> — give it to them through a safe channel. It
+                isn't shown again.
+              </>
+            ) : null}{' '}
+            <button type="button" onClick={() => setUnlocked(null)}>
+              Dismiss
+            </button>
+          </Callout>
+        )}
+
         {usersError ? (
           <Callout variant="danger">{usersError}</Callout>
         ) : usersLoading ? (
@@ -304,6 +333,7 @@ function UsersRolesTab({
                   <td className="cell-name">{u.username}</td>
                   <td>
                     <div className={styles.badgeRow}>
+                      {u.locked && <Badge variant="danger">locked</Badge>}
                       {u.roles.map((name) => (
                         <Badge variant="neutral" key={name}>
                           {name}
@@ -314,6 +344,11 @@ function UsersRolesTab({
                   <td className="cell-muted">{fmtDate(u.created_at)}</td>
                   <td>
                     <div className={styles.rowActions}>
+                      {u.locked && (
+                        <button type="button" onClick={() => unlock(u)} aria-label={`Unlock ${u.username}`} title="Unlock and set a new password">
+                          <LockOpen size={14} />
+                        </button>
+                      )}
                       <button type="button" onClick={() => openEditUser(u)} aria-label={`Edit ${u.username}`}>
                         <Pencil size={14} />
                       </button>

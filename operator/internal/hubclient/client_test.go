@@ -53,7 +53,7 @@ func TestSetupFlow(t *testing.T) {
 		t.Fatalf("CreateJoinToken with a bad token: %v", err)
 	}
 
-	nodeID, shares, err := c.SetupRemote(ctx, srv.URL, "join-123", "admin", "pw")
+	nodeID, shares, err := c.SetupRemote(ctx, srv.URL, "join-123", "admin", "pw", "code")
 	if err != nil || nodeID != "n-1" || len(shares) != 3 {
 		t.Fatalf("SetupRemote: %q %v %v", nodeID, shares, err)
 	}
