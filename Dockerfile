@@ -56,7 +56,8 @@ RUN set -eu; \
 
 FROM alpine:3.23
 # apk upgrade picks up security fixes newer than the base image (e.g. zlib).
-# git is what GitOps sources clone and fetch with.
+# git is what GitOps sources clone and fetch with; iptables enforces network
+# policies on the hub's forwarding path.
 #
 # The database clients are for backup/restore with DATABASE_URL pointing at
 # PostgreSQL (pg_dump/pg_restore) or MySQL/MariaDB (mariadb-dump/mariadb).
@@ -64,7 +65,7 @@ FROM alpine:3.23
 # deleted, but the package stays installed so scanners still see it.
 # mariadb-connector-c adds caching_sha2_password, MySQL 8's default login.
 RUN apk upgrade --no-cache && \
-    apk add --no-cache curl wireguard-tools iproute2 git postgresql18-client mariadb-client mariadb-connector-c && \
+    apk add --no-cache curl wireguard-tools iproute2 iptables git postgresql18-client mariadb-client mariadb-connector-c && \
     for f in $(apk info -L mariadb-client | grep '^usr/bin/'); do \
       case "$f" in usr/bin/mariadb|usr/bin/mariadb-dump) ;; *) rm -f "/$f" ;; esac; \
     done
