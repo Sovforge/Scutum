@@ -69,6 +69,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - The pod terminal shows output.
   - The event stream no longer gets 403. (#157)
 - **The web UI's TOTP login works**; the code prompt never appeared (#156).
+- **The test suite no longer creates real containers** on the machine that runs `go test` (#158). Deploy handler tests reached the auto-detected Docker socket and left an nginx container behind on every run.
 - **Smaller fixes:**
   - The CSV audit export includes actor and outcome.
   - The compliance report shows the real version.
