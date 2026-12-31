@@ -341,13 +341,17 @@ func (h *DockerHandler) HandleStatsSnapshot(w http.ResponseWriter, r *http.Reque
 
 	var ds struct {
 		CPUStats struct {
-			CPUUsage       struct{ TotalUsage int64 `json:"total_usage"` } `json:"cpu_usage"`
-			SystemCPUUsage int64                                           `json:"system_cpu_usage"`
-			OnlineCPUs     int                                             `json:"online_cpus"`
+			CPUUsage struct {
+				TotalUsage int64 `json:"total_usage"`
+			} `json:"cpu_usage"`
+			SystemCPUUsage int64 `json:"system_cpu_usage"`
+			OnlineCPUs     int   `json:"online_cpus"`
 		} `json:"cpu_stats"`
 		PreCPUStats struct {
-			CPUUsage       struct{ TotalUsage int64 `json:"total_usage"` } `json:"cpu_usage"`
-			SystemCPUUsage int64                                           `json:"system_cpu_usage"`
+			CPUUsage struct {
+				TotalUsage int64 `json:"total_usage"`
+			} `json:"cpu_usage"`
+			SystemCPUUsage int64 `json:"system_cpu_usage"`
 		} `json:"precpu_stats"`
 		MemoryStats struct {
 			Usage int64 `json:"usage"`
@@ -528,10 +532,13 @@ func (h *DockerHandler) HandleTerminal(w http.ResponseWriter, r *http.Request) {
 	// Browser → Docker
 	go func() {
 		for {
-			payload, err := utils.ReadWSFrame(browserConn)
-			if err != nil {
+			op, payload, err := utils.ReadWSFrameOp(browserConn)
+			if err != nil || op == utils.WSOpClose {
 				errChan <- err
 				return
+			}
+			if op > utils.WSOpClose { // ping/pong, not keystrokes
+				continue
 			}
 			if _, err := dockerConn.Write(payload); err != nil {
 				errChan <- err

@@ -67,6 +67,8 @@ func (d SQLiteDriver) Migrate(ctx context.Context, db *sql.DB) error {
 		`ALTER TABLE users ADD COLUMN lockout_level INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE users ADD COLUMN retry_after INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE users ADD COLUMN locked INTEGER NOT NULL DEFAULT 0`,
+		// Audit forwarder position (see store/audit_forwarders.go).
+		`ALTER TABLE audit_forwarders ADD COLUMN forward_cursor TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE users ADD COLUMN email TEXT`,
 		// 'approved' preserves existing behavior for nodes created before
 		// approval workflows existed, and for any node created while
@@ -141,7 +143,7 @@ func (d SQLiteDriver) Migrate(ctx context.Context, db *sql.DB) error {
 		value      REAL NOT NULL DEFAULT 0,
 		labels     TEXT NOT NULL DEFAULT '{}',
 		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-	)`);
+	)`)
 
 	// Recreate nodes table if it was created with the old type CHECK ('hub','peer','edge').
 	var typeCheck string

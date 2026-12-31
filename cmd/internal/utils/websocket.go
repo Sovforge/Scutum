@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"crypto/rand"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
@@ -74,54 +75,92 @@ func WriteWSFrame(conn net.Conn, data []byte) error {
 // ReadWSFrame reads and unmasks a single WebSocket frame from the browser.
 // Supports all three WebSocket payload length encodings.
 func ReadWSFrame(conn net.Conn) ([]byte, error) {
-	// Read first two header bytes.
-	var hdr [2]byte
-	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
-		return nil, err
-	}
+	_, payload, err := ReadWSFrameOp(conn)
+	return payload, err
+}
 
-	// opcode := hdr[0] & 0x0F  // not inspected; treat all as data
+// WebSocket opcodes the terminal proxies care about.
+const (
+	WSOpClose = 0x8
+	WSOpPing  = 0x9
+	WSOpPong  = 0xA
+)
+
+// ReadWSFrameOp reads one WebSocket frame from r, masked (browser to
+// server) or not (server to client), and returns its opcode and payload.
+func ReadWSFrameOp(r io.Reader) (byte, []byte, error) {
+	var hdr [2]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	opcode := hdr[0] & 0x0F
 	masked := (hdr[1] & 0x80) != 0
 	rawLen := hdr[1] & 0x7F
 
-	var payloadLen int64
+	var payloadLen uint64
 	switch rawLen {
 	case 126:
 		var ext [2]byte
-		if _, err := io.ReadFull(conn, ext[:]); err != nil {
-			return nil, err
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return 0, nil, err
 		}
-		payloadLen = int64(binary.BigEndian.Uint16(ext[:]))
+		payloadLen = uint64(binary.BigEndian.Uint16(ext[:]))
 	case 127:
 		var ext [8]byte
-		if _, err := io.ReadFull(conn, ext[:]); err != nil {
-			return nil, err
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return 0, nil, err
 		}
-		payloadLen = int64(binary.BigEndian.Uint64(ext[:]))
+		payloadLen = binary.BigEndian.Uint64(ext[:])
 	default:
-		payloadLen = int64(rawLen)
+		payloadLen = uint64(rawLen)
+	}
+	if payloadLen > 16<<20 {
+		return 0, nil, fmt.Errorf("websocket frame too large (%d bytes)", payloadLen)
 	}
 
-	// Read optional masking key (always present for browser→server).
 	var mask [4]byte
 	if masked {
-		if _, err := io.ReadFull(conn, mask[:]); err != nil {
-			return nil, err
+		if _, err := io.ReadFull(r, mask[:]); err != nil {
+			return 0, nil, err
 		}
 	}
-
 	payload := make([]byte, payloadLen)
-	if _, err := io.ReadFull(conn, payload); err != nil {
-		return nil, err
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return 0, nil, err
 	}
-
 	if masked {
 		for i := range payload {
 			payload[i] ^= mask[i%4]
 		}
 	}
+	return opcode, payload, nil
+}
 
-	return payload, nil
+// WriteMaskedWSFrame writes one frame as a WebSocket client must: masked
+// with a random key (servers reject unmasked client frames).
+func WriteMaskedWSFrame(w io.Writer, opcode byte, data []byte) error {
+	n := len(data)
+	buf := make([]byte, 0, 14+n)
+	buf = append(buf, 0x80|opcode)
+	switch {
+	case n <= 125:
+		buf = append(buf, 0x80|byte(n))
+	case n <= 65535:
+		buf = append(buf, 0x80|126, byte(n>>8), byte(n))
+	default:
+		buf = append(buf, 0x80|127)
+		buf = binary.BigEndian.AppendUint64(buf, uint64(n))
+	}
+	var mask [4]byte
+	if _, err := rand.Read(mask[:]); err != nil {
+		return err
+	}
+	buf = append(buf, mask[:]...)
+	for i, b := range data {
+		buf = append(buf, b^mask[i%4])
+	}
+	_, err := w.Write(buf)
+	return err
 }
 
 // WSWriter wraps a raw net.Conn to send data as WebSocket binary frames.

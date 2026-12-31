@@ -9,7 +9,7 @@ import (
 
 // GitOpsSource is a git repository Scutum watches and applies a manifest
 // file from. ManifestType selects how the fetched content is applied:
-// "compose" (docker compose up -d) or "kubernetes" (kubectl apply -f -).
+// "compose" (docker compose up -d) or "kubernetes" (server-side apply).
 // TargetNodeID empty means apply on the hub; set, it's relayed to that node
 // over the same HMAC-signed hub-to-node channel other mesh actions use.
 type GitOpsSource struct {

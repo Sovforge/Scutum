@@ -41,6 +41,17 @@ var mfaSetupRoutes = map[string]bool{
 	"POST /auth/mfa/enable": true,
 }
 
+// scopedRoutes lists, per session scope, the only routes such a session may
+// call and the error code other routes answer with. A scope not listed here
+// may call nothing.
+var scopedRoutes = map[string]struct {
+	routes map[string]bool
+	code   string
+}{
+	ScopeMFASetup: {mfaSetupRoutes, "mfa_setup_required"},
+	ScopeSSOTOTP:  {map[string]bool{"POST /auth/sso/totp": true}, "totp_required"},
+}
+
 // hubHMACKey is set once at startup via SetHubHMACKey.
 var hubHMACKey []byte
 
@@ -99,11 +110,18 @@ func Middleware(store Store, jwtSecret []byte) func(http.Handler) http.Handler {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
-			if claims.Scope == ScopeMFASetup && !mfaSetupRoutes[r.Method+" "+path] {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
-				w.Write([]byte(`{"error":"mfa_setup_required"}`))
-				return
+			if claims.Scope != "" {
+				sc, known := scopedRoutes[claims.Scope]
+				if !known || !sc.routes[r.Method+" "+path] {
+					code := "forbidden"
+					if known {
+						code = sc.code
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusForbidden)
+					w.Write([]byte(`{"error":"` + code + `"}`))
+					return
+				}
 			}
 			if claims.UserID != "hub" {
 				if active, err := store.UserActive(claims.UserID); err != nil || !active {

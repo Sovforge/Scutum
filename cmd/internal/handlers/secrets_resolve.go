@@ -48,7 +48,8 @@ func ResolveSecretEnvRefs(ctx context.Context, secrets secretsValueStore, env []
 // ResolveSecretRefsText replaces every "secret://name" occurrence found
 // anywhere in raw text (a Compose or Kubernetes YAML manifest) with the
 // real secret value. Used because these deploy paths never structurally
-// parse the manifest — they shell it straight to `docker compose`/`kubectl`.
+// parse the manifest — they pass it as-is to `docker compose` or the
+// Kubernetes API.
 func ResolveSecretRefsText(ctx context.Context, secrets secretsValueStore, body []byte) ([]byte, []string, error) {
 	if secrets == nil || !secretRefRe.Match(body) {
 		return body, nil, nil

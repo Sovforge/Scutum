@@ -148,10 +148,59 @@ func NewHealer(cfg HealerConfig, wgCheck WGChecker) *Healer {
 }
 
 // AddPeer registers a WireGuard peer to monitor.
+// A peer with the same interface and public key is replaced, so calling it
+// again for a known peer updates it instead of monitoring it twice.
 func (h *Healer) AddPeer(p WGPeer) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	for i := range h.peers {
+		if h.peers[i].IfaceName == p.IfaceName && h.peers[i].PublicKey == p.PublicKey {
+			h.peers[i] = p
+			return
+		}
+	}
 	h.peers = append(h.peers, p)
+}
+
+// SetNodePeers replaces every monitored peer that belongs to a node (NodeID
+// set) with peers. Peers added without a NodeID are kept. Known reachability
+// state is kept for peers that stay, so re-syncing does not fire spurious
+// online/offline transitions; state for peers that are gone is dropped.
+func (h *Healer) SetNodePeers(peers []WGPeer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	next := make([]WGPeer, 0, len(h.peers)+len(peers))
+	keep := make(map[string]bool, len(h.peers)+len(peers))
+	for _, p := range h.peers {
+		if p.NodeID == "" {
+			next = append(next, p)
+			keep[p.IfaceName+":"+p.PublicKey] = true
+		}
+	}
+	for _, p := range peers {
+		key := p.IfaceName + ":" + p.PublicKey
+		if keep[key] {
+			continue
+		}
+		next = append(next, p)
+		keep[key] = true
+	}
+	for _, p := range h.peers {
+		key := p.IfaceName + ":" + p.PublicKey
+		if !keep[key] {
+			delete(h.peerOnline, key)
+			delete(h.lastUsedEndpoint, key)
+			delete(h.lastReAddAt, key)
+		}
+	}
+	h.peers = next
+}
+
+// Peers returns a copy of the monitored peers.
+func (h *Healer) Peers() []WGPeer {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]WGPeer(nil), h.peers...)
 }
 
 // AddService registers a service to monitor.

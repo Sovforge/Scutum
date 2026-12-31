@@ -105,12 +105,17 @@ func (h *ObservabilityHandler) HandleExportAuditLogs(w http.ResponseWriter, r *h
 		w.Header().Set("Content-Type", "text/csv")
 		w.Header().Set("Content-Disposition", "attachment; filename=\"audit_logs.csv\"")
 		cw := csv.NewWriter(w)
-		cw.Write([]string{"time", "action", "method", "path", "trace_id", "client_ip", "extra"})
+		// Who did it and whether it worked are the point of an audit trail;
+		// the CSV used to leave both out.
+		cw.Write([]string{"time", "action", "actor", "actor_id", "outcome", "method", "path", "trace_id", "client_ip", "extra"})
 		for _, e := range entries {
 			extra, _ := json.Marshal(e.Extra)
 			cw.Write([]string{
 				e.Time.Format("2006-01-02T15:04:05Z"),
 				e.Action,
+				e.Actor,
+				e.ActorID,
+				string(e.Outcome),
 				e.Method,
 				e.Path,
 				e.TraceID,
@@ -133,4 +138,3 @@ func queryInt(r *http.Request, key string, def int) int {
 	}
 	return n
 }
-

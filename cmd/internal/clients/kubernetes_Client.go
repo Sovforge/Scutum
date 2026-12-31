@@ -162,3 +162,31 @@ func (c *KubernetesClient) HijackPod(ctx context.Context, path string, protocol 
 
 	return conn, reader, nil
 }
+
+// DoRaw sends body as-is with the given content type and returns the
+// response body. API errors carry the server's Status message.
+func (c *KubernetesClient) DoRaw(ctx context.Context, method, path, contentType string, body []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode >= 400 {
+		var st struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(data, &st) == nil && st.Message != "" {
+			return data, fmt.Errorf("K8s API error (%d): %s", resp.StatusCode, st.Message)
+		}
+		return data, fmt.Errorf("K8s API error (%d): %s", resp.StatusCode, string(data))
+	}
+	return data, nil
+}

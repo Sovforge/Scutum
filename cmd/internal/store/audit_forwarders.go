@@ -2,8 +2,12 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
+
+	"scutum/cmd/internal/utils"
 )
 
 type AuditForwarder struct {
@@ -92,4 +96,52 @@ func (s *Store) ListEnabledAuditForwarders(ctx context.Context) ([]AuditForwarde
 		out = append(out, f)
 	}
 	return out, rows.Err()
+}
+
+// AuditRecord is an audit log entry with its row ID.
+type AuditRecord struct {
+	ID string
+	utils.AuditEntry
+}
+
+// ListAuditLogsSince returns audit entries with time >= since, oldest first,
+// at most limit of them.
+func (s *Store) ListAuditLogsSince(ctx context.Context, since time.Time, limit int) ([]AuditRecord, error) {
+	rows, err := s.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT id, time, action, actor, actor_id, outcome, method, path, trace_id, client_ip, extra
+		             FROM audit_logs WHERE time >= %s ORDER BY time ASC, id ASC LIMIT %s`, s.ph(1), s.ph(2)),
+		since.UTC(), limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []AuditRecord
+	for rows.Next() {
+		var r AuditRecord
+		var extraJSON string
+		if err := rows.Scan(&r.ID, &r.Time, &r.Action, &r.Actor, &r.ActorID, &r.Outcome,
+			&r.Method, &r.Path, &r.TraceID, &r.ClientIP, &extraJSON); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(extraJSON), &r.Extra)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// GetAuditForwarderCursor returns the forwarder's stored position ("" if none).
+func (s *Store) GetAuditForwarderCursor(ctx context.Context, id string) (string, error) {
+	var cursor sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT forward_cursor FROM audit_forwarders WHERE id=%s`, s.ph(1)), id).Scan(&cursor)
+	return cursor.String, err
+}
+
+// SetAuditForwarderCursor stores the forwarder's position.
+func (s *Store) SetAuditForwarderCursor(ctx context.Context, id, cursor string) error {
+	_, err := s.db.ExecContext(ctx,
+		fmt.Sprintf(`UPDATE audit_forwarders SET forward_cursor=%s WHERE id=%s`, s.ph(1), s.ph(2)), cursor, id)
+	return err
 }

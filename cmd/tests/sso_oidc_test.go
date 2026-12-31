@@ -118,4 +118,12 @@ func TestSSOOIDCLinksOnlyVerifiedEmail(t *testing.T) {
 	if c := ssoClaims(t, login("verified"), secret); c.UserID != "admin-id" {
 		t.Fatalf("email_verified=true should link to admin, got %s/%s", c.UserID, c.Username)
 	}
+
+	// A user disabled through SCIM must not get a session via SSO.
+	if err := st.SCIMUpdateUser(context.Background(), "admin-id", "admin", "admin@example.com", false); err != nil {
+		t.Fatal(err)
+	}
+	if loc := login("verified"); !strings.Contains(loc, "sso-error=account_disabled") {
+		t.Fatalf("disabled user signed in via SSO: redirected to %s", loc)
+	}
 }

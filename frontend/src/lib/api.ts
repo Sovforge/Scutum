@@ -208,6 +208,16 @@ export function login(username: string, password: string, totpCode?: string): Pr
   return post('/auth/login', body)
 }
 
+// Finishes an SSO login for a user with TOTP enabled: the SSO callback hands
+// out a short pending token that only this call accepts.
+export function ssoTotp(pendingToken: string, code: string): Promise<{ token: string }> {
+  return request('/auth/sso/totp', {
+    method: 'POST',
+    body: JSON.stringify({ code }),
+    headers: { Authorization: `Bearer ${pendingToken}` },
+  })
+}
+
 export interface UserProfile {
   id: string
   username: string

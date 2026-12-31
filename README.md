@@ -593,6 +593,7 @@ Environment variables:
 | `SETUP_CODE` | *(generated)* | One-time code first-run setup requires. By default a random one is generated, printed in the log and stored in `$SECRETS_DIR/setup-code` until setup completes; set it for automated setups |
 | `TRUSTED_PROXIES` | *(unset)* | Comma-separated proxy IPs/CIDRs whose `X-Forwarded-For` is believed for rate limiting. Unset: the header is ignored and the connection's address is used |
 | `METRICS_TOKEN` | *(unset — public)* | Bearer token required to read `/api/metrics` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | *(unset)* | Base URL of an OTLP/HTTP collector (e.g. `http://jaeger:4318`). Spans are batched every 5 s and POSTed as JSON to `<endpoint>/v1/traces`; hub and node spans of a relayed request share one trace |
 | `WG_PUBLIC_ENDPOINT` | *(API host and WireGuard port)* | `host:port` Remotes dial for WireGuard, put into join tokens. Set it when WireGuard is reachable at a different address or port than the API (separate load balancer, NodePort, port forward) |
 | `ACME_DIRECTORY_URL` | *(Let's Encrypt)* | ACME directory of another CA; takes precedence over `ACME_STAGING` |
 | `ACME_CA_FILE` | *(unset)* | PEM bundle to trust for the ACME server's HTTPS certificate (private CAs) |
@@ -869,11 +870,15 @@ curl -X POST /api/audit/forwarders \
   -d '{"name":"Elastic","url":"https://elastic.example.com/scutum-audit","format":"json"}'
 ```
 
-Scutum will POST a batch of up to 500 recent audit entries to the URL every 30 seconds. Toggle forwarders on/off with `PUT /api/audit/forwarders/{id}` setting `"enabled": false`.
+Every 30 seconds Scutum POSTs the entries the forwarder has not received yet, oldest first, in batches of up to 500 (`json`: a JSON object with an `events` array; `cef`: one CEF line per entry as `text/plain`). Each entry is sent once. The forwarder's position is stored in the database and only moves on after a `2xx` answer, so entries written while the receiver is down are delivered when it is back. A new forwarder starts with entries written after it was created. Toggle forwarders on/off with `PUT /api/audit/forwarders/{id}` setting `"enabled": false`.
+
+---
+
 ## 🔑 Sign-in protection
 
 - **No self-registration.** Accounts are created by an admin (Settings → Users), SCIM, or a first SSO login.
 - **Failed logins back off, then lock.** Every 5 failed logins for an account (wrong password or authenticator code, from any address) make it wait — 1 minute, then 5 minutes. The third time, the account is **locked**: it can't sign in by password or SSO, or reset its password. Only an admin can unlock it (Settings → Users → unlock), which sets a new password (generated and shown once, or chosen by the admin). Events: `LOGIN_FAILED`, `ACCOUNT_LOCKED`, `ACCOUNT_UNLOCKED`.
+- **SSO follows the same MFA rules.** An account with an authenticator app enabled still enters its code after the identity provider (wrong codes count toward the backoff above). With **Settings → Require MFA** on, an SSO account without one can only set it up before using anything else. Locked accounts and accounts disabled through SCIM are refused.
 - **Password reset needs a recovery code.** Forgot password works with one of the account's single-use recovery codes (the first admin gets them at setup; users create theirs under Account → Recovery codes). An authenticator code alone can't reset a password. Without codes, an admin resets it.
 - **Rate limits** count requests per client address. Behind a reverse proxy, set `TRUSTED_PROXIES` so the client's address is taken from `X-Forwarded-For`; otherwise that header is ignored (any client could set it).
 - **First-run setup needs the setup code** from the instance's log, so nobody else who reaches a fresh instance first can claim it.

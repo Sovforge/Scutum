@@ -13,6 +13,7 @@ import (
 
 	"scutum/cmd/internal/auth"
 	"scutum/cmd/internal/store"
+	"scutum/cmd/internal/webhooks"
 
 	"github.com/google/uuid"
 )
@@ -134,20 +135,8 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	loginState, err := h.store.GetLoginState(r.Context(), id)
-	if err != nil {
-		http.Error(w, "login unavailable", http.StatusInternalServerError)
-		return
-	}
-	if loginState.Locked {
-		NewBaseHandler(nil).Audit("LOGIN_FAILED", r, "username", req.Username, "reason", "account_locked")
-		writeAuthError(w, http.StatusForbidden, "account_locked", "This account is locked after repeated failed logins. An administrator has to unlock it.")
-		return
-	}
-	if wait := loginState.RetryAfter - time.Now().Unix(); wait > 0 {
-		NewBaseHandler(nil).Audit("LOGIN_FAILED", r, "username", req.Username, "reason", "backoff")
-		w.Header().Set("Retry-After", strconv.FormatInt(wait, 10))
-		writeAuthError(w, http.StatusTooManyRequests, "too_many_attempts", fmt.Sprintf("Too many failed logins. Try again in %d seconds.", wait))
+	loginState, allowed := h.loginAllowed(w, r, id, req.Username)
+	if !allowed {
 		return
 	}
 
@@ -227,6 +216,79 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
+}
+
+// loginAllowed loads the account's failed-login state and answers the request
+// itself (false) when the account is locked or in a backoff.
+func (h *AuthHandler) loginAllowed(w http.ResponseWriter, r *http.Request, id, username string) (store.LoginState, bool) {
+	loginState, err := h.store.GetLoginState(r.Context(), id)
+	if err != nil {
+		http.Error(w, "login unavailable", http.StatusInternalServerError)
+		return loginState, false
+	}
+	if loginState.Locked {
+		NewBaseHandler(nil).Audit("LOGIN_FAILED", r, "username", username, "reason", "account_locked")
+		writeAuthError(w, http.StatusForbidden, "account_locked", "This account is locked after repeated failed logins. An administrator has to unlock it.")
+		return loginState, false
+	}
+	if wait := loginState.RetryAfter - time.Now().Unix(); wait > 0 {
+		NewBaseHandler(nil).Audit("LOGIN_FAILED", r, "username", username, "reason", "backoff")
+		w.Header().Set("Retry-After", strconv.FormatInt(wait, 10))
+		writeAuthError(w, http.StatusTooManyRequests, "too_many_attempts", fmt.Sprintf("Too many failed logins. Try again in %d seconds.", wait))
+		return loginState, false
+	}
+	return loginState, true
+}
+
+// HandleSSOTOTP finishes an SSO login for a user with TOTP enabled: the SSO
+// callback only hands out a short ScopeSSOTOTP session, which this exchanges
+// for a full one given a valid authenticator code. Wrong codes count toward
+// the account's backoff and lockout like on password login.
+func (h *AuthHandler) HandleSSOTOTP(w http.ResponseWriter, r *http.Request) {
+	claims, ok := auth.ClaimsFromContext(r.Context())
+	if !ok || claims.Scope != auth.ScopeSSOTOTP {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Code == "" {
+		http.Error(w, "code is required", http.StatusBadRequest)
+		return
+	}
+	loginState, ok := h.loginAllowed(w, r, claims.UserID, claims.Username)
+	if !ok {
+		return
+	}
+	secret, enabled, err := h.store.GetUserTOTP(r.Context(), claims.UserID)
+	if err != nil || !enabled {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !auth.VerifyTOTP(secret, req.Code) {
+		h.loginFailed(w, r, claims.UserID, claims.Username, "invalid_totp", loginState)
+		return
+	}
+	if loginState != (store.LoginState{}) {
+		h.store.SaveLoginState(r.Context(), claims.UserID, store.LoginState{}) //nolint:errcheck
+	}
+
+	ttl := 24 * time.Hour
+	if settings, err := h.store.GetSystemSettings(r.Context()); err == nil && settings.AuthSessionTimeoutMin > 0 {
+		ttl = time.Duration(settings.AuthSessionTimeoutMin) * time.Minute
+	}
+	token, err := auth.IssueJWT(claims.UserID, claims.Username, h.jwtSecret, ttl)
+	if err != nil {
+		http.Error(w, "failed to issue token", http.StatusInternalServerError)
+		return
+	}
+	NewBaseHandler(nil).Audit("LOGIN_SUCCESS", r, "actor", claims.Username, "actor_id", claims.UserID, "sso", "true", "mfa", "totp")
+	emitWebhook(webhooks.EventSSOLogin, map[string]any{
+		"user_id": claims.UserID, "username": claims.Username, "mfa": "totp",
+	})
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"token": token})
 }
 
 func (h *AuthHandler) HandleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
