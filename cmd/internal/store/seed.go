@@ -13,6 +13,7 @@ var defaultRoles = []struct {
 	{"role_admin", "admin", "Full access to all resources"},
 	{"role_operator", "operator", "Read and write access, no delete or admin"},
 	{"role_viewer", "viewer", "Read-only access to all resources"},
+	{"role_key_holder", "key-holder", "Holds a KMS recovery share and can take part in restoring a lost encryption key"},
 }
 
 var defaultPermissions = []struct {
@@ -69,6 +70,9 @@ var defaultPermissions = []struct {
 	{"perm_gitops_read", "gitops:read", "gitops", "read"},
 	{"perm_gitops_write", "gitops:write", "gitops", "write"},
 	{"perm_gitops_admin", "gitops:admin", "gitops", "admin"},
+	// KMS recovery: submitting a recovery share when the key is lost.
+	// Several different holders must take part (one share each).
+	{"perm_recovery_holder", "recovery:holder", "recovery", "holder"},
 }
 
 // rolePermissions maps role ID to the permission IDs it receives.
@@ -86,7 +90,10 @@ var rolePermissions = map[string][]string{
 		"perm_secrets_read", "perm_secrets_write", "perm_secrets_admin",
 		"perm_network_read", "perm_network_write", "perm_network_admin",
 		"perm_gitops_read", "perm_gitops_write", "perm_gitops_admin",
+		// The first admin receives every share at setup.
+		"perm_recovery_holder",
 	},
+	"role_key_holder": {"perm_recovery_holder"},
 	"role_operator": {
 		"perm_nodes_read", "perm_nodes_write",
 		"perm_docker_read", "perm_docker_write",

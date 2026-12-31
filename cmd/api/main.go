@@ -74,6 +74,13 @@ func main() {
 	defer span.End(nil)
 
 	kmsProvider, err := initKMS(ctx, secretsDir)
+	if errors.Is(err, kms.ErrLocalKeyMissing) {
+		// Set up, but the key that seals the database is gone: serve only
+		// the recovery page until an admin restores it from recovery shares.
+		logger.Error("KMS key missing; starting in recovery mode", "error", err)
+		runKMSRecoveryMode(ctx, secretsDir)
+		return
+	}
 	if err != nil {
 		logger.Fatal("kms init failed", "error", err)
 	}
@@ -1079,47 +1086,7 @@ func main() {
 	scimMux.Handle("DELETE /Users/{id}", scimCtrl.AuthMiddleware(http.HandlerFunc(scimCtrl.HandleDeleteUser)))
 	mainMux.Handle("/scim/v2/", http.StripPrefix("/scim/v2", scimMux))
 
-	// Vite generates hashed filenames under /assets/ so they can be cached forever.
-	sub, _ := fs.Sub(frontendFS, "dist")
-	frontendFileServer := http.FileServer(http.FS(sub))
-	staticHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/assets/") {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		}
-		frontendFileServer.ServeHTTP(w, r)
-	})
-
-	mainMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		urlPath := r.URL.Path
-
-		// For paths without a trailing slash, check if a directory index exists
-		// and serve it directly — avoids the file server's 301 redirect which
-		// causes an infinite loop with the client-side router's normalisation.
-		if !strings.HasSuffix(urlPath, "/") {
-			if data, err := frontendFS.ReadFile("dist" + urlPath + "/index.html"); err == nil {
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				w.Write(data)
-				return
-			}
-		}
-
-		// Serve exact file matches (JS, CSS, images, etc.).
-		if _, err := frontendFS.Open("dist" + urlPath); err == nil {
-			staticHandler.ServeHTTP(w, r)
-			return
-		}
-
-		// Unknown paths fall back to index.html — this is a client-side-routed
-		// SPA (React Router), not prerendered pages, so every real route
-		// (and any dead link) is served the same shell and resolved in JS.
-		index, err := frontendFS.ReadFile("dist/index.html")
-		if err != nil {
-			http.Error(w, "Not Found", http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(index)
-	})
+	mainMux.Handle("/", frontendHandler())
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -1265,6 +1232,8 @@ func sqliteEncryptionKey(ctx context.Context, provider kms.Provider, dbPath, key
 func initKMS(ctx context.Context, secretsDir string) (kms.Provider, error) {
 	kmsConfigPath := filepath.Join(secretsDir, "kms.toml")
 
+	_, statErr := os.Stat(kmsConfigPath)
+	configured := statErr == nil // setup writes kms.toml; LoadConfig defaults when it's missing
 	cfg, err := kms.LoadConfig(kmsConfigPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1280,6 +1249,17 @@ func initKMS(ctx context.Context, secretsDir string) (kms.Provider, error) {
 		return nil, fmt.Errorf("load kms config: %w", err)
 	}
 
+	// Setup is done (kms.toml exists), so everything in the database is
+	// sealed with this key. If the local key file is gone, generating a new
+	// one would make all of it unreadable, so stop and say how to recover.
+	if configured && strings.EqualFold(cfg.Provider, "local") {
+		keyFile := cfg.Local.KeyFile
+		if keyFile == "" {
+			keyFile = "/run/secrets/master.key"
+		}
+		return kms.LoadLocalKeyProvider(keyFile)
+	}
+
 	provider, err := kms.FromConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("init kms from config: %w", err)
@@ -1292,6 +1272,9 @@ func loadOrGenerateJWTSecret(ctx context.Context, db *store.Store, secretsDir st
 	secret, err := db.GetSecret(ctx, "jwt_secret")
 	if err == nil {
 		return secret, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("read JWT secret: %w", err)
 	}
 
 	// Generate new secret
@@ -1346,6 +1329,12 @@ func loadOrGenerateHMACKey(ctx context.Context, db *store.Store, secretsDir stri
 	secret, err := db.GetSecret(ctx, "sync_hmac_key")
 	if err == nil {
 		return secret, nil
+	}
+	// Only generate a key when there is none. If it exists but can't be
+	// decrypted (wrong KMS key), replacing it would destroy the real one,
+	// which every Remote verifies the hub's signatures with.
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("read sync HMAC key: %w", err)
 	}
 
 	key, err := sync.NewHMACKey()
@@ -1721,4 +1710,50 @@ func (k pluginKV) Get(key string) ([]byte, bool, error) {
 
 func (k pluginKV) Set(key string, value []byte) error {
 	return k.db.SetSecret(context.Background(), "plugin_kv/"+key, value)
+}
+
+// frontendHandler serves the embedded web UI: static files, and index.html
+// for every client-side route.
+func frontendHandler() http.Handler {
+	// Vite generates hashed filenames under /assets/ so they can be cached forever.
+	sub, _ := fs.Sub(frontendFS, "dist")
+	frontendFileServer := http.FileServer(http.FS(sub))
+	staticHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		frontendFileServer.ServeHTTP(w, r)
+	})
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		urlPath := r.URL.Path
+
+		// For paths without a trailing slash, check if a directory index exists
+		// and serve it directly — avoids the file server's 301 redirect which
+		// causes an infinite loop with the client-side router's normalisation.
+		if !strings.HasSuffix(urlPath, "/") {
+			if data, err := frontendFS.ReadFile("dist" + urlPath + "/index.html"); err == nil {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Write(data)
+				return
+			}
+		}
+
+		// Serve exact file matches (JS, CSS, images, etc.).
+		if _, err := frontendFS.Open("dist" + urlPath); err == nil {
+			staticHandler.ServeHTTP(w, r)
+			return
+		}
+
+		// Unknown paths fall back to index.html — this is a client-side-routed
+		// SPA (React Router), not prerendered pages, so every real route
+		// (and any dead link) is served the same shell and resolved in JS.
+		index, err := frontendFS.ReadFile("dist/index.html")
+		if err != nil {
+			http.Error(w, "Not Found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(index)
+	})
 }

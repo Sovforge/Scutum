@@ -317,6 +317,10 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 		for i, s := range shares {
 			recoveryShares[i] = s.String()
 		}
+		if err := kms.WriteRecoveryInfo(keyDir, n, t); err != nil {
+			handlerInternalErr(w, r, "write recovery info", err)
+			return
+		}
 	}
 
 	provider, err := kms.FromConfig(r.Context(), cfg)
