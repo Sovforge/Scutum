@@ -3,12 +3,14 @@ package main
 import (
 	"bufio"
 	"context"
-	"database/sql"
 	"crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"embed"
 	_ "embed"
+	"encoding/base32"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,7 +70,7 @@ func main() {
 	os.MkdirAll(dataDir, 0755)
 	os.MkdirAll(secretsDir, 0700)
 
-	logger.Info("starting scutum", "version", "1.0.0")
+	logger.Info("starting scutum", "version", handlers.Version)
 
 	span := logger.Trace(ctx, "startup")
 	defer span.End(nil)
@@ -584,9 +586,22 @@ func main() {
 			logger.Info("hub HMAC key activated")
 		}
 	})
+	if !setupCompleteAtStart {
+		code, path, err := loadOrCreateSetupCode(secretsDir)
+		if err != nil {
+			logger.Fatal("setup code", "error", err)
+		}
+		setupCtrl.SetSetupCode(code, path)
+		if path == "" {
+			logger.Warn("This instance isn't set up yet; setup requires the code from SETUP_CODE")
+		} else {
+			logger.Warn("This instance isn't set up yet. Enter this setup code in the setup wizard (it's also in "+path+"): "+code, "setup_code", code)
+		}
+	}
 
 	// Auth (public)
-	apiMux.Handle("POST /auth/register", rateLimitMW(http.HandlerFunc(authCtrl.HandleRegister)))
+	// No public self-registration: users are created by an admin, SCIM or a
+	// first SSO login. (POST /auth/register let anyone create an account.)
 	apiMux.Handle("POST /auth/login", rateLimitMW(http.HandlerFunc(authCtrl.HandleLogin)))
 	apiMux.Handle("POST /auth/forgot-password", rateLimitMW(http.HandlerFunc(authCtrl.HandleForgotPassword)))
 
@@ -615,7 +630,7 @@ func main() {
 	// Health + version (public)
 	apiMux.HandleFunc("GET /health", handlers.HealthHandler)
 	apiMux.HandleFunc("GET /version", handlers.VersionHandler)
-	apiMux.Handle("GET /metrics", promhttp.Handler())
+	apiMux.Handle("GET /metrics", metricsHandler())
 
 	// Setup (public — no auth before setup is complete)
 	apiMux.HandleFunc("GET /setup/status", setupCtrl.HandleStatus)
@@ -654,6 +669,7 @@ func main() {
 	apiMux.Handle("POST /users", require("admin", "admin", userCtrl.HandleCreate))
 	apiMux.Handle("PUT /users/{id}", require("admin", "admin", userCtrl.HandleUpdate))
 	apiMux.Handle("DELETE /users/{id}", require("admin", "admin", userCtrl.HandleDelete))
+	apiMux.Handle("POST /users/{id}/unlock", require("admin", "admin", userCtrl.HandleUnlock))
 
 	// Roles (admin)
 	apiMux.Handle("GET /roles", require("admin", "admin", roleCtrl.HandleList))
@@ -912,7 +928,7 @@ func main() {
 
 	// System info
 	systemCtrl := handlers.NewSystemHandler(db, db)
-	apiMux.Handle("GET /system/tls-mode", http.HandlerFunc(systemCtrl.HandleTLSMode))
+	apiMux.Handle("GET /system/tls-mode", require("admin", "read", systemCtrl.HandleTLSMode))
 	apiMux.Handle("GET /system/stats", require("nodes", "read", systemCtrl.HandleSystemStats))
 	apiMux.Handle("GET /system/stats/history", require("nodes", "read", systemCtrl.HandleSystemStatsHistory))
 
@@ -938,6 +954,7 @@ func main() {
 			metrics.NodeCPUPercent.Set(s.CPUPercent)
 			metrics.NodeMemPercent.Set(s.MemPercent)
 			metrics.NodeDiskPercent.Set(s.DiskPercent)
+			updateMeshNodeGauges(ctx, db)
 		}
 		collectStats()
 		ticker := time.NewTicker(60 * time.Second)
@@ -1073,7 +1090,7 @@ func main() {
 	// Auth is scoped to /api/ only; frontend assets are served without authentication
 	// so the browser can load the login page before any credentials exist.
 	// We remove authMW from the global wrapper so that apiMux can manage its own public/private routes.
-	mainMux.Handle("/api/", http.StripPrefix("/api", metricsMiddleware(tracingMiddleware(logger, apiMux))))
+	mainMux.Handle("/api/", http.StripPrefix("/api", metricsMiddleware(apiMux, tracingMiddleware(logger, apiMux))))
 
 	// SCIM 2.0 — mounted at /scim/v2/ with its own token auth
 	scimMux := http.NewServeMux()
@@ -1620,16 +1637,45 @@ func tracingMiddleware(l *utils.Logger, next http.Handler) http.Handler {
 	})
 }
 
-func metricsMiddleware(next http.Handler) http.Handler {
+// metricsMiddleware counts requests by route pattern ("/nodes/{id}"), not
+// raw path: with the path as a label, every distinct URL (any ID, any
+// made-up path) created a new series kept forever, so anyone could grow the
+// hub's memory without limit by requesting random URLs.
+func metricsMiddleware(mux *http.ServeMux, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rw := &responseWriter{w, http.StatusOK}
 		next.ServeHTTP(rw, r)
 
+		route := "unmatched"
+		if _, pattern := mux.Handler(r); pattern != "" {
+			route = pattern
+			if i := strings.IndexByte(pattern, ' '); i >= 0 {
+				route = pattern[i+1:]
+			}
+		}
 		metrics.HttpRequestsTotal.WithLabelValues(
 			r.Method,
-			r.URL.Path,
+			route,
 			fmt.Sprintf("%d", rw.statusCode),
 		).Inc()
+	})
+}
+
+// metricsHandler serves Prometheus metrics. With METRICS_TOKEN set, scrapers
+// must send it as a bearer token (Prometheus: authorization.credentials).
+func metricsHandler() http.Handler {
+	h := promhttp.Handler()
+	token := os.Getenv("METRICS_TOKEN")
+	if token == "" {
+		return h
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		h.ServeHTTP(w, r)
 	})
 }
 
@@ -1680,11 +1726,7 @@ func cleanupVisitors(ctx context.Context) {
 
 func rateLimitMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := strings.Split(r.RemoteAddr, ":")[0]
-		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-			ip = strings.Split(forwarded, ",")[0]
-		}
-		limiter := getVisitor(strings.TrimSpace(ip))
+		limiter := getVisitor(clientIP(r))
 		if !limiter.Allow() {
 			http.Error(w, "Too many requests", http.StatusTooManyRequests)
 			return
@@ -1756,4 +1798,131 @@ func frontendHandler() http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(index)
 	})
+}
+
+// updateMeshNodeGauges sets scutum_mesh_nodes_total (approved nodes) and
+// scutum_mesh_nodes_healthy: the hub itself, plus nodes whose WireGuard
+// handshake with this node is recent. Nothing set them before, so the
+// Grafana dashboard always showed 0 nodes.
+func updateMeshNodeGauges(ctx context.Context, db *store.Store) {
+	nodes, err := db.ListNodes(ctx)
+	if err != nil {
+		return
+	}
+	handshakes := map[string]int64{}
+	if out, err := utils.DefaultCommandRunner.Output("wg", "show", "wg0", "latest-handshakes"); err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			if f := strings.Fields(line); len(f) == 2 {
+				ts, _ := strconv.ParseInt(f[1], 10, 64)
+				handshakes[f[0]] = ts
+			}
+		}
+	}
+	total, healthy := 0, 0
+	for _, n := range nodes {
+		if n.Status != "" && n.Status != "approved" {
+			continue
+		}
+		total++
+		if n.Type == "hub" {
+			healthy++
+			continue
+		}
+		if ts := handshakes[strings.TrimSpace(n.PublicKey)]; ts > 0 && time.Since(time.Unix(ts, 0)) < 3*time.Minute {
+			healthy++
+		}
+	}
+	metrics.MeshNodesTotal.Set(float64(total))
+	metrics.MeshNodesHealthy.Set(float64(healthy))
+}
+
+// trustedProxies are the networks whose X-Forwarded-For Scutum believes
+// (TRUSTED_PROXIES, comma-separated CIDRs or IPs). Without them, the header
+// is ignored: any client can send it, and trusting it let every request
+// claim a new IP and skip the login rate limit.
+var trustedProxies = parseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
+
+func parseTrustedProxies(v string) []*net.IPNet {
+	var out []*net.IPNet
+	for _, p := range strings.Split(v, ",") {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if !strings.Contains(p, "/") {
+			if ip := net.ParseIP(p); ip != nil && ip.To4() != nil {
+				p += "/32"
+			} else {
+				p += "/128"
+			}
+		}
+		if _, n, err := net.ParseCIDR(p); err == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func isTrustedProxy(ip net.IP) bool {
+	for _, n := range trustedProxies {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientIP is the address requests are rate-limited by: the connection's
+// peer, or, when that peer is a trusted proxy, the rightmost address in
+// X-Forwarded-For that isn't one (the client as the first trusted proxy saw
+// it; anything further left is whatever the client chose to send).
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	peer := net.ParseIP(host)
+	if peer == nil || !isTrustedProxy(peer) {
+		return host
+	}
+	parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		ip := net.ParseIP(strings.TrimSpace(parts[i]))
+		if ip == nil {
+			break
+		}
+		if !isTrustedProxy(ip) {
+			return ip.String()
+		}
+	}
+	return host
+}
+
+// loadOrCreateSetupCode returns the one-time code first-run setup requires:
+// SETUP_CODE if set (for automation, e.g. the Kubernetes operator), else the
+// code in $SECRETS_DIR/setup-code, created on first start. Setup removes the
+// file once it succeeds.
+func loadOrCreateSetupCode(secretsDir string) (string, string, error) {
+	path := filepath.Join(secretsDir, "setup-code")
+	if c := strings.TrimSpace(os.Getenv("SETUP_CODE")); c != "" {
+		return c, "", nil
+	}
+	if b, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(b))) >= 16 {
+		return strings.TrimSpace(string(b)), path, nil
+	}
+	buf := make([]byte, 15)
+	if _, err := rand.Read(buf); err != nil {
+		return "", "", err
+	}
+	// 24 characters of base32, in groups of 4 for reading out loud.
+	raw := base32.StdEncoding.EncodeToString(buf)
+	var parts []string
+	for i := 0; i < len(raw); i += 4 {
+		parts = append(parts, raw[i:i+4])
+	}
+	code := strings.Join(parts, "-")
+	if err := os.WriteFile(path, []byte(code+"\n"), 0600); err != nil {
+		return "", "", err
+	}
+	return code, path, nil
 }

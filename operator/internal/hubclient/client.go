@@ -222,6 +222,7 @@ type HubSetup struct {
 	AdminPassword string
 	MeshAddress   string // e.g. 10.100.0.1/24
 	ListenPort    int32
+	SetupCode     string // SETUP_CODE the hub pod was started with
 }
 
 // Setup runs the hub's first-run setup (POST /api/setup) with a local KMS
@@ -229,6 +230,7 @@ type HubSetup struct {
 func (c *Client) Setup(ctx context.Context, apiBase string, s HubSetup) ([]string, error) {
 	body, err := json.Marshal(map[string]any{
 		"install_type": "hub",
+		"setup_code":   s.SetupCode,
 		"kms":          map[string]any{"provider": "local", "local": map[string]any{"key_file": "/secrets/kms.key"}},
 		"wireguard":    map[string]any{"listen_port": s.ListenPort, "address": s.MeshAddress},
 		"admin":        map[string]any{"username": s.AdminUsername, "password": s.AdminPassword},
@@ -280,9 +282,10 @@ func (c *Client) CreateJoinToken(ctx context.Context, apiBase, token, hubURL str
 
 // SetupRemote runs a Remote's first-run setup with a join token and returns
 // the node ID the hub gave it and its recovery shares.
-func (c *Client) SetupRemote(ctx context.Context, edgeBase, joinToken, adminUser, adminPass string) (nodeID string, shares []string, err error) {
+func (c *Client) SetupRemote(ctx context.Context, edgeBase, joinToken, adminUser, adminPass, setupCode string) (nodeID string, shares []string, err error) {
 	body, _ := json.Marshal(map[string]any{
 		"install_type": "remote",
+		"setup_code":   setupCode,
 		"join_token":   joinToken,
 		"kms":          map[string]any{"provider": "local", "local": map[string]any{"key_file": "/secrets/kms.key"}},
 		"wireguard":    map[string]any{},

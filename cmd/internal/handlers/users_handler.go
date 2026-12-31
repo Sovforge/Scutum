@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -24,6 +26,7 @@ type userAdminStore interface {
 	ListRoles(ctx context.Context) ([]store.RoleRecord, error)
 	ListAPIKeys(ctx context.Context, userID string) ([]store.APIKeyRecord, error)
 	DeleteAPIKey(ctx context.Context, id, userID string) error
+	UnlockUser(ctx context.Context, userID, passwordHash string) error
 }
 
 type UserHandler struct {
@@ -39,6 +42,7 @@ type userResponse struct {
 	Username  string    `json:"username"`
 	Roles     []string  `json:"roles"`
 	CreatedAt time.Time `json:"created_at"`
+	Locked    bool      `json:"locked"`
 }
 
 func (h *UserHandler) HandleList(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +56,7 @@ func (h *UserHandler) HandleList(w http.ResponseWriter, r *http.Request) {
 	for _, u := range users {
 		roles, _ := h.store.GetUserRoleNames(r.Context(), u.ID)
 		out = append(out, userResponse{
-			ID: u.ID, Username: u.Username, Roles: roles, CreatedAt: u.CreatedAt,
+			ID: u.ID, Username: u.Username, Roles: roles, CreatedAt: u.CreatedAt, Locked: u.Locked,
 		})
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -244,4 +248,49 @@ func (h *UserHandler) resolveRoleIDs(ctx context.Context, names []string) []stri
 		}
 	}
 	return ids
+}
+
+// HandleUnlock is POST /users/{id}/unlock: clears a lock from repeated
+// failed logins. Unlocking always sets a new password (the request's, or a
+// generated one returned once), since whoever was guessing may still be.
+func (h *UserHandler) HandleUnlock(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		NewPassword string `json:"new_password"`
+	}
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid JSON", http.StatusBadRequest)
+			return
+		}
+	}
+	password := req.NewPassword
+	generated := password == ""
+	if generated {
+		buf := make([]byte, 18)
+		if _, err := rand.Read(buf); err != nil {
+			http.Error(w, "failed to generate password", http.StatusInternalServerError)
+			return
+		}
+		password = base64.RawURLEncoding.EncodeToString(buf)
+	} else if len(password) < 12 {
+		http.Error(w, "password must be at least 12 characters", http.StatusBadRequest)
+		return
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		http.Error(w, "failed to hash password", http.StatusInternalServerError)
+		return
+	}
+	if err := h.store.UnlockUser(r.Context(), id, hash); err != nil {
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+	NewBaseHandler(nil).Audit("ACCOUNT_UNLOCKED", r, "target_user_id", id)
+	resp := map[string]any{"status": "unlocked"}
+	if generated {
+		resp["password"] = password
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(resp)
 }

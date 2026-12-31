@@ -94,7 +94,10 @@ func (r *ScutumHubReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		wgSvc = svc
 	}
 
-	// 6. StatefulSet
+	// 6. StatefulSet (its pod reads the setup code from a Secret)
+	if _, err := ensureSetupCode(ctx, r.Client, hub.Namespace, hub.Name); err != nil {
+		return r.setError(ctx, hub, "SetupCode", err)
+	}
 	if err := r.reconcileStatefulSet(ctx, hub, image); err != nil {
 		return r.setError(ctx, hub, "StatefulSet", err)
 	}
@@ -428,8 +431,8 @@ func (r *ScutumHubReconciler) reconcileStatefulSet(ctx context.Context, hub *scu
 		},
 	}
 
-	// Extra env: DATABASE_URL from secret if configured
-	var extraEnv []corev1.EnvVar
+	// Extra env: the setup code, and DATABASE_URL from secret if configured
+	extraEnv := []corev1.EnvVar{setupCodeEnv(hub.Name)}
 	if hub.Spec.Database.ExistingSecret != "" {
 		keyName := hub.Spec.Database.ExistingSecretKey
 		if keyName == "" {
@@ -703,9 +706,14 @@ func (r *ScutumHubReconciler) ensureSetup(ctx context.Context, hub *scutumv1alph
 		port = 51820
 	}
 
+	setupCode, err := ensureSetupCode(ctx, r.Client, hub.Namespace, hub.Name)
+	if err != nil {
+		return false, err
+	}
 	shares, err := c.Setup(ctx, apiBase, hubclient.HubSetup{
 		AdminUsername: username, AdminPassword: password,
 		MeshAddress: address, ListenPort: port,
+		SetupCode: setupCode,
 	})
 	if err != nil {
 		return false, err

@@ -19,6 +19,7 @@ const SSO_ERRORS: Record<string, string> = {
   exchange_failed: 'The identity provider did not accept the sign-in. Please try again.',
   userinfo_failed: 'Could not read your profile from the identity provider.',
   account_failed: 'Signed in, but your Scutum account could not be set up. Contact an administrator.',
+  account_locked: 'This account is locked after repeated failed logins. An administrator has to unlock it.',
   token_failed: 'Signed in, but no session could be issued. Please try again.',
 }
 
@@ -74,6 +75,12 @@ function Login() {
         navigate('/dashboard')
       }
     } catch (e) {
+      // The API answers 401 totp_required when the password is right and
+      // an authenticator code is needed.
+      if (e instanceof ApiError && e.code === 'totp_required') {
+        setTotpRequired(true)
+        return
+      }
       setError(e instanceof ApiError ? e.message : 'Invalid credentials.')
     } finally {
       setLoading(false)

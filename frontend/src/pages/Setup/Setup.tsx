@@ -57,12 +57,16 @@ function Setup() {
   const navigate = useNavigate()
   const toast = useToast()
   const [step, setStep] = useState(0)
+  const [setupCode, setSetupCode] = useState('')
+  const [setupCodeRequired, setSetupCodeRequired] = useState(false)
+  const [setupCodeError, setSetupCodeError] = useState('')
 
   // Already-configured instances shouldn't re-run the wizard.
   useEffect(() => {
     getSetupStatus()
       .then((res) => {
         if (res.complete) navigate('/login', { replace: true })
+        setSetupCodeRequired(!!res.setup_code_required)
       })
       .catch(() => {
         // Backend unreachable — let the user proceed; submit will surface the real error.
@@ -221,6 +225,8 @@ function Setup() {
   const [result, setResult] = useState<SetupResponse | null>(null)
   const [recoveryShares, setRecoveryShares] = useState<string[]>([])
   const [sharesAcknowledged, setSharesAcknowledged] = useState(false)
+  const [adminCodes, setAdminCodes] = useState<string[]>([])
+  const [codesAcknowledged, setCodesAcknowledged] = useState(false)
   const [copiedShare, setCopiedShare] = useState<number | null>(null)
   const [copiedPubkey, setCopiedPubkey] = useState(false)
 
@@ -263,6 +269,7 @@ function Setup() {
   function buildPayload(): SetupRequest {
     return {
       install_type: installType,
+      setup_code: setupCode.trim() || undefined,
       kms: buildKmsPayload(),
       wireguard: {
         address: address,
@@ -283,6 +290,7 @@ function Setup() {
   function applySuccess(res: SetupResponse) {
     setResult(res)
     setRecoveryShares(res.recovery_shares ?? [])
+    setAdminCodes(res.admin_recovery_codes ?? [])
     setStep(steps.length - 1)
   }
 
@@ -317,7 +325,10 @@ function Setup() {
       }
       applySuccess(res)
     } catch (e) {
-      if (e instanceof ApiError) {
+      if (e instanceof ApiError && e.code === 'invalid_setup_code') {
+        setSetupCodeError(e.message)
+        setStep(0)
+      } else if (e instanceof ApiError) {
         setError(e.message)
       } else if (e instanceof TypeError) {
         // fetch rejects with a TypeError when the connection fails or drops,
@@ -343,6 +354,27 @@ function Setup() {
       setCopiedShare(index)
       toast('Share copied to clipboard')
       setTimeout(() => setCopiedShare(null), 1800)
+    } catch {
+      // clipboard permission denied — the download button remains available
+    }
+  }
+
+  function downloadAdminCodes() {
+    const blob = new Blob([`Scutum recovery codes for ${username}\nEach code resets the password once.\n\n${adminCodes.join('\n')}\n`], { type: 'text/plain' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `scutum-recovery-codes-${username}.txt`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+  }
+
+  async function copyAdminCodes() {
+    try {
+      await navigator.clipboard.writeText(adminCodes.join('\n'))
+      toast('Recovery codes copied to clipboard')
     } catch {
       // clipboard permission denied — the download button remains available
     }
@@ -408,8 +440,25 @@ function Setup() {
             Scutum uses <strong>manual peer enrollment only</strong> — nodes are never
             auto-discovered or auto-trusted.
           </Callout>
+          {setupCodeRequired && (
+            <>
+              {setupCodeError && <Callout variant="danger">{setupCodeError}</Callout>}
+              <TextField
+                label="Setup code"
+                id="setupCode"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+                value={setupCode}
+                onChange={(e) => setSetupCode(e.target.value)}
+                hint="Printed in this instance's log when it started (docker logs / kubectl logs), and stored in its secrets directory as setup-code. It proves you control this server."
+              />
+            </>
+          )}
           <div className={styles.actions}>
-            <Button onClick={() => setStep(1)}>Begin setup →</Button>
+            <Button onClick={() => setStep(1)} disabled={setupCodeRequired && !setupCode.trim()}>
+              Begin setup →
+            </Button>
           </div>
         </>
       )}
@@ -774,6 +823,33 @@ function Setup() {
             </>
           )}
 
+          {adminCodes.length > 0 && (
+            <>
+              <Callout variant="danger">
+                <strong>Save the recovery codes for {username}.</strong> They are the only way to reset
+                this account's password without another admin, and they will not be shown again. Each
+                code works once.
+              </Callout>
+              <div className={styles.shareCard}>
+                <div className={styles.shareCardHeader}>
+                  <span className={styles.shareCardLabel}>Recovery codes for {username}</span>
+                  <div className={styles.shareCardActions}>
+                    <button type="button" className={styles.copyBtn} onClick={copyAdminCodes} aria-label="Copy recovery codes">
+                      <Copy size={12} />
+                    </button>
+                    <button type="button" className={styles.copyBtn} onClick={downloadAdminCodes} aria-label="Download recovery codes">
+                      <Download size={12} />
+                    </button>
+                  </div>
+                </div>
+                <div className={styles.shareCardValue}>{adminCodes.join('  ')}</div>
+              </div>
+              <Checkbox checked={codesAcknowledged} onChange={(e) => setCodesAcknowledged(e.target.checked)}>
+                I have saved the recovery codes for {username}.
+              </Checkbox>
+            </>
+          )}
+
           <div className={styles.summaryList}>
             {username && (
               <div className={styles.summaryRow}>
@@ -832,7 +908,7 @@ function Setup() {
             <div className={styles.actions}>
               <Button
                 onClick={() => navigate('/login')}
-                disabled={recoveryShares.length > 0 && !sharesAcknowledged}
+                disabled={(recoveryShares.length > 0 && !sharesAcknowledged) || (adminCodes.length > 0 && !codesAcknowledged)}
               >
                 Sign in →
               </Button>

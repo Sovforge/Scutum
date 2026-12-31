@@ -57,6 +57,10 @@ var mysqlUpgrades = []string{
 	`ALTER TABLE system_logs ADD COLUMN attributes JSON`,
 	`ALTER TABLE users ADD COLUMN email VARCHAR(255) NOT NULL DEFAULT ''`,
 	`ALTER TABLE users ADD COLUMN disabled TINYINT NOT NULL DEFAULT 0`,
+	`ALTER TABLE users ADD COLUMN failed_logins INT NOT NULL DEFAULT 0`,
+	`ALTER TABLE users ADD COLUMN lockout_level INT NOT NULL DEFAULT 0`,
+	`ALTER TABLE users ADD COLUMN retry_after BIGINT NOT NULL DEFAULT 0`,
+	`ALTER TABLE users ADD COLUMN locked TINYINT NOT NULL DEFAULT 0`,
 	`ALTER TABLE nodes ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'approved'`,
 	// alert tables
 	"CREATE TABLE IF NOT EXISTS alert_rules (\n" +

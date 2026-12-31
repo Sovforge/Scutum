@@ -93,6 +93,9 @@ func (r *ScutumNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	// 5. StatefulSet
+	if _, err := ensureSetupCode(ctx, r.Client, node.Namespace, node.Name); err != nil {
+		return r.setNodeError(ctx, node, "SetupCode", err)
+	}
 	if err := r.reconcileNodeStatefulSet(ctx, node, image); err != nil {
 		return r.setNodeError(ctx, node, "StatefulSet", err)
 	}
@@ -244,7 +247,11 @@ func (r *ScutumNodeReconciler) setupEdgeNode(ctx context.Context, node *scutumv1
 	if err != nil {
 		return err
 	}
-	nodeID, shares, err := hubclient.New(true).SetupRemote(ctx, edgeURL, joinToken, username, password)
+	setupCode, err := ensureSetupCode(ctx, r.Client, node.Namespace, node.Name)
+	if err != nil {
+		return err
+	}
+	nodeID, shares, err := hubclient.New(true).SetupRemote(ctx, edgeURL, joinToken, username, password, setupCode)
 	if err != nil {
 		if strings.Contains(err.Error(), "token") {
 			// Expired or already used: drop it so the next reconcile
@@ -574,6 +581,7 @@ echo "TLS cert generated."
 							{Name: "api", ContainerPort: 8080, Protocol: corev1.ProtocolTCP},
 						},
 						EnvFrom:         envFrom,
+						Env:             []corev1.EnvVar{setupCodeEnv(node.Name)},
 						VolumeMounts:    volumeMounts,
 						SecurityContext: secCtx,
 						LivenessProbe:   livenessProbe,

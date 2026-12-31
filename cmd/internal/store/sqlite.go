@@ -62,6 +62,11 @@ func (d SQLiteDriver) Migrate(ctx context.Context, db *sql.DB) error {
 		`ALTER TABLE system_logs ADD COLUMN attributes TEXT NOT NULL DEFAULT '{}'`,
 		`ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0`,
+		// Failed-login backoff and lockout (see store/login_guard.go).
+		`ALTER TABLE users ADD COLUMN failed_logins INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE users ADD COLUMN lockout_level INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE users ADD COLUMN retry_after INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE users ADD COLUMN locked INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE users ADD COLUMN email TEXT`,
 		// 'approved' preserves existing behavior for nodes created before
 		// approval workflows existed, and for any node created while

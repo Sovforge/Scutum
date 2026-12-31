@@ -20,9 +20,13 @@ export function clearToken(): void {
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  // The API's machine-readable error ("totp_required", "account_locked",
+  // …) when it sent one; message is what to show the user.
+  code?: string
+  constructor(status: number, message: string, code?: string) {
     super(message)
     this.status = status
+    this.code = code
   }
 }
 
@@ -58,24 +62,26 @@ async function request<T>(path: string, init?: RequestInit, nodeTarget?: Record<
     // plain-text message, a few write a JSON string through http.Error, and a
     // handful encode real JSON with an "error" field. Handle all three.
     let message = res.statusText
+    let code: string | undefined
     const text = await res.text()
     if (text) {
       try {
         const body = JSON.parse(text)
-        message = typeof body?.error === 'string' ? body.error : text
+        code = typeof body?.error === 'string' ? body.error : undefined
+        message = typeof body?.message === 'string' ? body.message : (code ?? text)
       } catch {
         message = text.trim()
       }
     }
     // The hub's KMS key is missing: only the key recovery page works.
-    if (res.status === 503 && message === 'kms_recovery_required' && window.location.pathname !== '/recover-key') {
+    if (res.status === 503 && code === 'kms_recovery_required' && window.location.pathname !== '/recover-key') {
       window.location.assign('/recover-key')
     }
     // The cluster requires MFA and this session may only set it up.
-    if (res.status === 403 && message === 'mfa_setup_required' && window.location.pathname !== '/account') {
+    if (res.status === 403 && code === 'mfa_setup_required' && window.location.pathname !== '/account') {
       window.location.assign('/account')
     }
-    throw new ApiError(res.status, message)
+    throw new ApiError(res.status, message, code)
   }
 
   // Several handlers (Scale, Restart, Create Secret, …) succeed with a
@@ -124,6 +130,8 @@ export interface KmsConfig {
 
 export interface SetupRequest {
   install_type: 'hub' | 'remote'
+  // One-time code printed in the instance's log at first start.
+  setup_code?: string
   kms: KmsConfig
   wireguard: {
     listen_port?: number
@@ -150,13 +158,15 @@ export interface SetupResponse {
   install_type?: string
   wireguard?: { public_key: string; address?: string; listen_port?: number; warning?: string }
   recovery_shares?: string[]
+  // The admin's single-use password recovery codes, shown once
+  admin_recovery_codes?: string[]
   // Present when setup redeemed a join token
   join?: { node_id: string; status: 'approved' | 'pending' }
   // 202 restart response (wireguard-go was just installed)
   status?: 'restarting'
 }
 
-export function getSetupStatus(): Promise<{ complete: boolean; kms_recovery_required?: boolean }> {
+export function getSetupStatus(): Promise<{ complete: boolean; kms_recovery_required?: boolean; setup_code_required?: boolean }> {
   return get('/setup/status')
 }
 
@@ -212,8 +222,7 @@ export function getMe(): Promise<UserProfile> {
 export interface ForgotPasswordRequest {
   username: string
   new_password: string
-  recovery_code?: string
-  totp_code?: string
+  recovery_code: string
 }
 
 export function forgotPassword(payload: ForgotPasswordRequest): Promise<{ message: string }> {
@@ -1320,6 +1329,8 @@ export interface UserRecord {
   username: string
   roles: string[]
   created_at: string
+  // Locked after repeated failed logins; only an admin can unlock it.
+  locked?: boolean
 }
 
 export function listUsers(): Promise<UserRecord[]> {
@@ -1336,6 +1347,12 @@ export function updateUser(id: string, payload: { username?: string; password?: 
 
 export function deleteUser(id: string): Promise<void> {
   return del(`/users/${id}`)
+}
+
+// Unlocking always sets a new password: the one given, or a generated one
+// returned once.
+export function unlockUser(id: string, newPassword?: string): Promise<{ status: string; password?: string }> {
+  return post(`/users/${id}/unlock`, newPassword ? { new_password: newPassword } : {})
 }
 
 // perms are stored canonically as "resource:level" (a trailing ":*" is

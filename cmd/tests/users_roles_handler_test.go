@@ -103,6 +103,10 @@ func (f *fakeUserAdminStore) ListAPIKeys(_ context.Context, userID string) ([]st
 	return f.apiKeys, nil
 }
 
+func (f *fakeUserAdminStore) UnlockUser(ctx context.Context, userID, passwordHash string) error {
+	return nil
+}
+
 func (f *fakeUserAdminStore) DeleteAPIKey(_ context.Context, id, userID string) error {
 	for i, k := range f.apiKeys {
 		if k.ID == id {
