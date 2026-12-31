@@ -375,8 +375,16 @@ func main() {
 	// registration). When no CA cert is configured (self-signed certs), skip server
 	// verification — security comes from WireGuard + HMAC signatures on each request.
 	meshTLSConfig := &tls.Config{MinVersion: tls.VersionTLS12}
-	if caCertFile != "" {
+	if caCertFile != "" && certStore != nil {
+		// mTLS: every node demands a client certificate, so present ours,
+		// and check the peer's chains to the CA. Host names aren't checked:
+		// nodes are called by mesh IP, which certificates rarely list.
+		meshTLSConfig.GetClientCertificate = certStore.ClientCertificate
+		meshTLSConfig.InsecureSkipVerify = true //nolint:gosec // VerifyPeerCertificate checks the chain
+		meshTLSConfig.VerifyPeerCertificate = certStore.VerifyMeshPeer
+	} else if caCertFile != "" {
 		meshTLSConfig.RootCAs = clientTLSConfig.RootCAs
+		meshTLSConfig.Certificates = clientTLSConfig.Certificates
 	} else if useTLS {
 		meshTLSConfig.InsecureSkipVerify = true //nolint:gosec
 		logger.Info("no CA cert configured — internal API calls will skip TLS verification")
@@ -1255,8 +1263,11 @@ func sqliteEncryptionKey(ctx context.Context, provider kms.Provider, dbPath, key
 	if setup.KeyCreated {
 		logger.Warn("generated a new database encryption key — back it up together with your KMS configuration; without it the database cannot be read", "key_file", keyPath)
 	}
-	if setup.BackupPath != "" {
-		logger.Warn("encrypted the existing database; the unencrypted original was kept — delete it once you've confirmed everything works", "backup", setup.BackupPath)
+	if setup.Converted {
+		logger.Info("encrypted the existing database; the verified encrypted copy replaced it")
+	}
+	if len(setup.RemovedPlaintext) > 0 {
+		logger.Info("deleted unencrypted database copies", "files", strings.Join(setup.RemovedPlaintext, ","))
 	}
 	logger.Info("sqlite database encrypted at rest", "key_file", keyPath)
 	return setup.Key, nil

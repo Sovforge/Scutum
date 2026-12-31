@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	gosync "sync"
 	"time"
 
 	"scutum/cmd/internal/auth"
@@ -56,6 +57,11 @@ type GitOpsHandler struct {
 	jwtSecret  []byte
 	dockerCtrl *DockerHandler
 	k8sCtrl    *KubernetesHandler
+
+	// syncLocks serialises syncs of one source (reconciler, manual sync,
+	// webhook and save can all start one): they share a git working copy
+	// and a Compose project.
+	syncLocks gosync.Map // source ID -> *gosync.Mutex
 }
 
 func NewGitOpsHandler(st gitopsStore, dataDir string, jwtSecret []byte, dockerCtrl *DockerHandler, k8sCtrl *KubernetesHandler) *GitOpsHandler {
@@ -400,6 +406,15 @@ func DueForSync(src store.GitOpsSource) bool {
 // records the outcome — every branch of this function ends in exactly one
 // RecordGitOpsSync call, whether it synced, was a no-op, or failed.
 func (h *GitOpsHandler) syncSource(ctx context.Context, source store.GitOpsSource, triggeredBy string) {
+	lock, _ := h.syncLocks.LoadOrStore(source.ID, &gosync.Mutex{})
+	lock.(*gosync.Mutex).Lock()
+	defer lock.(*gosync.Mutex).Unlock()
+	// A sync that waited for another one continues from its result (commit
+	// and content hash), so it doesn't apply the same manifest twice.
+	if fresh, err := h.store.GetGitOpsSource(ctx, source.ID); err == nil {
+		source = fresh
+	}
+
 	event := store.GitOpsSyncEvent{ID: uuid.New().String(), SourceID: source.ID, TriggeredBy: triggeredBy}
 
 	repo := &utils.GitRepo{URL: source.RepoURL, Branch: source.Branch, LocalDir: h.repoWorkDir(source.ID)}
@@ -428,6 +443,12 @@ func (h *GitOpsHandler) syncSource(ctx context.Context, source store.GitOpsSourc
 	output, applyErr := h.apply(ctx, source, result.Content)
 	if applyErr != nil {
 		event.Status, event.Message = "error", applyErr.Error()
+		if out := strings.TrimSpace(output); out != "" && out != applyErr.Error() {
+			if len(out) > 2000 {
+				out = "…" + out[len(out)-2000:]
+			}
+			event.Message += ": " + out
+		}
 		h.store.RecordGitOpsSync(ctx, event, result.CommitSHA, source.LastContentHash) //nolint:errcheck
 		handlerLogger.Warn("gitops apply failed", "source_id", source.ID, "name", source.Name, "error", applyErr)
 		return
@@ -453,6 +474,29 @@ func gitopsProject(source store.GitOpsSource) string {
 // or relayed to the target node over the HMAC-signed hub-to-node channel.
 func (h *GitOpsHandler) apply(ctx context.Context, source store.GitOpsSource, manifest []byte) (string, error) {
 	project := gitopsProject(source)
+
+	// secret://<name> references resolve against the hub's secrets, here,
+	// as the deploy endpoints do before relaying: a Remote has its own,
+	// separate secret store.
+	if h.dockerCtrl != nil {
+		resolved, used, err := ResolveSecretRefsText(ctx, h.dockerCtrl.secrets, manifest)
+		if err != nil {
+			return err.Error(), err
+		}
+		manifest = resolved
+		if len(used) > 0 {
+			utils.AppendAudit(utils.AuditEntry{
+				Time:    time.Now().UTC(),
+				Action:  "SECRET_ACCESSED",
+				Actor:   "gitops",
+				Outcome: utils.OutcomeSuccess,
+				Extra: map[string]string{
+					"names": strings.Join(used, ","), "context": "gitops_" + source.ManifestType,
+					"source_id": source.ID, "source": source.Name,
+				},
+			})
+		}
+	}
 	if source.TargetNodeID == "" {
 		if source.ManifestType == "kubernetes" {
 			return h.k8sCtrl.applyYAMLLocally(ctx, manifest)

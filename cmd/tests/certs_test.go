@@ -259,3 +259,35 @@ func TestCertsStoreExpiringSoon(t *testing.T) {
 		t.Fatal("cert expiring in 5 days should not be ExpiringSoon at warnDays=1")
 	}
 }
+
+// Mesh calls under mTLS check the peer's chain to the CA, not its host name
+// (nodes are called by mesh IP), and present this node's certificate.
+func TestCertsStoreMeshPeerVerification(t *testing.T) {
+	dir := t.TempDir()
+	caPEM, caKey := genCert(t, "Mesh CA", time.Now().Add(24*time.Hour), []string{"hub.example"})
+	certFile, keyFile, caFile := filepath.Join(dir, "s.crt"), filepath.Join(dir, "s.key"), filepath.Join(dir, "ca.crt")
+	os.WriteFile(certFile, caPEM, 0o600)
+	os.WriteFile(keyFile, caKey, 0o600)
+	os.WriteFile(caFile, caPEM, 0o600)
+	s, err := certs.NewStore(certFile, keyFile, caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	block, _ := pem.Decode(caPEM)
+	if err := s.VerifyMeshPeer([][]byte{block.Bytes}, nil); err != nil {
+		t.Fatalf("certificate from the CA rejected: %v", err)
+	}
+	otherPEM, _ := genCert(t, "Other CA", time.Now().Add(24*time.Hour), nil)
+	other, _ := pem.Decode(otherPEM)
+	if err := s.VerifyMeshPeer([][]byte{other.Bytes}, nil); err == nil {
+		t.Fatal("certificate from another CA accepted")
+	}
+	if err := s.VerifyMeshPeer(nil, nil); err == nil {
+		t.Fatal("no certificate accepted")
+	}
+	c, err := s.ClientCertificate(nil)
+	if err != nil || len(c.Certificate) == 0 || !bytes.Equal(c.Certificate[0], block.Bytes) {
+		t.Fatalf("client certificate is not this node's: %v", err)
+	}
+}

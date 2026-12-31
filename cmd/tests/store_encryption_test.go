@@ -70,7 +70,7 @@ func TestEncryptedStoreRoundTrip(t *testing.T) {
 	keyPath := filepath.Join(dir, store.DBKeyFile)
 
 	setup, err := store.PrepareSQLiteEncryption(ctx, p, dbPath, keyPath, true)
-	if err != nil || setup.Key == nil || !setup.KeyCreated || setup.BackupPath != "" {
+	if err != nil || setup.Key == nil || !setup.KeyCreated || setup.Converted {
 		t.Fatalf("prepare: %+v err=%v", setup, err)
 	}
 	cfg := store.Config{Driver: store.DriverSQLite, DSN: dbPath, EncryptionKey: setup.Key}
@@ -159,11 +159,12 @@ func TestEncryptExistingPlainDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	if setup.BackupPath == "" {
-		t.Fatal("expected the plain database to be kept as a backup")
+	if !setup.Converted || len(setup.RemovedPlaintext) == 0 {
+		t.Fatalf("expected a conversion that removed the plaintext: %+v", setup)
 	}
-	if exists, enc, _ := store.SQLiteFileState(setup.BackupPath); !exists || enc {
-		t.Error("backup is not the plain original")
+	// No unencrypted copy of the data may be left behind.
+	if leftovers, _ := filepath.Glob(dbPath + ".*"); len(leftovers) > 0 {
+		t.Fatalf("plaintext left behind: %v", leftovers)
 	}
 	if _, enc, _ := store.SQLiteFileState(dbPath); !enc {
 		t.Fatal("database was not encrypted")
@@ -183,6 +184,44 @@ func TestEncryptExistingPlainDatabase(t *testing.T) {
 	}
 	if v, err := s.GetSecret(ctx, "probe"); err != nil || string(v) != "secret-value" {
 		t.Fatalf("GetSecret = %q, %v", v, err)
+	}
+}
+
+// Older versions kept the unencrypted original as "<db>.pre-encryption".
+// Once the encrypted database checks out, the next start deletes it.
+func TestLeftoverPlaintextCopyIsRemoved(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	p := newKMS(t, dir, "master.key")
+	dbPath := filepath.Join(dir, "scutum.db")
+	keyPath := filepath.Join(dir, store.DBKeyFile)
+
+	setup, err := store.PrepareSQLiteEncryption(ctx, p, dbPath, keyPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.New(ctx, store.Config{Driver: store.DriverSQLite, DSN: dbPath, EncryptionKey: setup.Key}, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	leftover := dbPath + ".pre-encryption"
+	plain, err := store.New(ctx, leftover, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain.Close()
+
+	setup, err = store.PrepareSQLiteEncryption(ctx, p, dbPath, keyPath, true)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+		t.Fatalf("leftover plaintext still there (removed %v)", setup.RemovedPlaintext)
+	}
+	if _, enc, _ := store.SQLiteFileState(dbPath); !enc {
+		t.Fatal("encrypted database was touched")
 	}
 }
 
