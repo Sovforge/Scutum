@@ -3,8 +3,8 @@ package tests
 import (
 	"context"
 	"log/slog"
-	"testing"
 	"scutum/cmd/internal/utils"
+	"testing"
 )
 
 type mockObsSink struct {
@@ -14,9 +14,9 @@ type mockObsSink struct {
 	metrics []utils.MetricPoint
 }
 
-func (m *mockObsSink) PersistLog(e utils.LogEntry)      { m.logs = append(m.logs, e) }
-func (m *mockObsSink) PersistAudit(e utils.AuditEntry)  { m.audit = append(m.audit, e) }
-func (m *mockObsSink) PersistTrace(e utils.TraceEntry)  { m.traces = append(m.traces, e) }
+func (m *mockObsSink) PersistLog(e utils.LogEntry)       { m.logs = append(m.logs, e) }
+func (m *mockObsSink) PersistAudit(e utils.AuditEntry)   { m.audit = append(m.audit, e) }
+func (m *mockObsSink) PersistTrace(e utils.TraceEntry)   { m.traces = append(m.traces, e) }
 func (m *mockObsSink) PersistMetric(e utils.MetricPoint) { m.metrics = append(m.metrics, e) }
 
 func TestLoggerUtils(t *testing.T) {
@@ -66,4 +66,3 @@ func TestLoggerUtils(t *testing.T) {
 		l.Println("log from std")
 	})
 }
-

@@ -8,8 +8,8 @@ import (
 	"log"
 	"time"
 
-	"scutum/cmd/internal/sysinfo"
 	"scutum/cmd/internal/store"
+	"scutum/cmd/internal/sysinfo"
 	"scutum/cmd/internal/webhooks"
 
 	"github.com/google/uuid"

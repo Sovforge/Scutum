@@ -68,7 +68,8 @@ rules:
   - apiGroups: [""]
     resources:
       - events
-    verbs: ["create", "patch"]
+    # get/list/watch: granted on to the hub (its live event stream).
+    verbs: ["create", "patch", "get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

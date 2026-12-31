@@ -92,7 +92,7 @@ func TestFederationHandler_CreateValidation(t *testing.T) {
 	h := handlers.NewFederationHandler(s)
 
 	body, _ := json.Marshal(map[string]any{
-		"name":       "hub-b",
+		"name":        "hub-b",
 		"wg_endpoint": "10.0.0.1:51820",
 		// wg_public_key missing — should fail
 		"mesh_cidr": "10.1.0.0/24",

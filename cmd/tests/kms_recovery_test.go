@@ -2,8 +2,8 @@ package tests
 
 import (
 	"context"
-	"testing"
 	"scutum/cmd/internal/kms"
+	"testing"
 )
 
 func TestKMSRecovery(t *testing.T) {
@@ -110,4 +110,3 @@ func TestKMSRecovery(t *testing.T) {
 		}
 	})
 }
-

@@ -67,8 +67,8 @@ func (h *WireGuardHandler) SetPeerStore(ps wgPeerStore) {
 type PeerRequest struct {
 	PublicKey           string `json:"public_key"`
 	Endpoint            string `json:"endpoint"`
-	AllowedIPs          string `json:"allowed_ips"` // comma-separated; caller's responsibility
-	NodeID              string `json:"node_id,omitempty"` // optional: links peer to a node record for persistence
+	AllowedIPs          string `json:"allowed_ips"`                    // comma-separated; caller's responsibility
+	NodeID              string `json:"node_id,omitempty"`              // optional: links peer to a node record for persistence
 	PersistentKeepalive int    `json:"persistent_keepalive,omitempty"` // seconds; 0 uses default (25)
 }
 
@@ -221,8 +221,8 @@ func (h *WireGuardHandler) HandlePeerStatus(w http.ResponseWriter, r *http.Reque
 		allowedIPs := fields[3]
 
 		lastHS, _ := strconv.ParseInt(fields[4], 10, 64)
-		rx, _      := strconv.ParseInt(fields[5], 10, 64)
-		tx, _      := strconv.ParseInt(fields[6], 10, 64)
+		rx, _ := strconv.ParseInt(fields[5], 10, 64)
+		tx, _ := strconv.ParseInt(fields[6], 10, 64)
 
 		quality := "dead"
 		if lastHS > 0 {
@@ -244,7 +244,7 @@ func (h *WireGuardHandler) HandlePeerStatus(w http.ResponseWriter, r *http.Reque
 			Quality:       quality,
 		}
 		if n, ok := keyToNode[pubKey]; ok {
-			p.NodeID   = n.ID
+			p.NodeID = n.ID
 			p.NodeName = n.Name
 		}
 		peers = append(peers, p)

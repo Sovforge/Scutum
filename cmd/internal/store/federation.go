@@ -8,16 +8,16 @@ import (
 )
 
 type FederationPeer struct {
-	ID           string     `json:"id"`
-	Name         string     `json:"name"`
-	HubURL       string     `json:"hub_url"`
-	WGEndpoint   string     `json:"wg_endpoint"`
-	WGPublicKey  string     `json:"wg_public_key"`
-	MeshCIDR     string     `json:"mesh_cidr"`
-	AllowedIPs   string     `json:"allowed_ips"`
-	Status       string     `json:"status"`
-	LastSeen     *time.Time `json:"last_seen,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	HubURL      string     `json:"hub_url"`
+	WGEndpoint  string     `json:"wg_endpoint"`
+	WGPublicKey string     `json:"wg_public_key"`
+	MeshCIDR    string     `json:"mesh_cidr"`
+	AllowedIPs  string     `json:"allowed_ips"`
+	Status      string     `json:"status"`
+	LastSeen    *time.Time `json:"last_seen,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
 }
 
 func (s *Store) CreateFederationPeer(ctx context.Context, id, name, hubURL, wgEndpoint, wgPublicKey, meshCIDR, allowedIPs string) error {

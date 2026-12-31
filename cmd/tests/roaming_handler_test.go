@@ -42,9 +42,9 @@ func (m *mockEndpointStore) UpdateWGPeerEndpoint(_ context.Context, nodeID, endp
 
 // mockCapturingWG is a WG service that records the last UpdatePeerEndpoint call.
 type mockCapturingWG struct {
-	updateErr       error
-	capturedKey     string
-	capturedEP      string
+	updateErr   error
+	capturedKey string
+	capturedEP  string
 }
 
 func (m *mockCapturingWG) AddPeer(_, _, _, _ string, _ int) error { return nil }

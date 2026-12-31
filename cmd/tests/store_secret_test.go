@@ -2,8 +2,8 @@ package tests
 
 import (
 	"context"
-	"testing"
 	"scutum/cmd/internal/store"
+	"testing"
 )
 
 func TestStoreSecret(t *testing.T) {
@@ -35,8 +35,12 @@ func TestStoreSecret(t *testing.T) {
 
 		oldKey := make([]byte, 32)
 		newKey := make([]byte, 32)
-		for i := range oldKey { oldKey[i] = byte(i) }
-		for i := range newKey { newKey[i] = byte(i + 1) }
+		for i := range oldKey {
+			oldKey[i] = byte(i)
+		}
+		for i := range newKey {
+			newKey[i] = byte(i + 1)
+		}
 
 		// ReEncryptAllDEKs on empty store should just work
 		err := st.ReEncryptAllDEKs(ctx, oldKey, newKey)

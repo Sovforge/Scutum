@@ -34,6 +34,8 @@ type ssoStore interface {
 	UpsertSSOIdentity(ctx context.Context, id, userID, provider, subject, email string) error
 	GetSystemSettings(ctx context.Context) (store.SystemSettings, error)
 	GetLoginState(ctx context.Context, userID string) (store.LoginState, error)
+	UserActive(userID string) (bool, error)
+	GetUserTOTP(ctx context.Context, userID string) (secret string, enabled bool, err error)
 }
 
 type SSOHandler struct {
@@ -202,13 +204,48 @@ func (h *SSOHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, provider, "account_locked", fmt.Errorf("account %s is locked", username))
 		return
 	}
+	// A user disabled through SCIM is refused here too, as on password login
+	// (the auth middleware would reject its token anyway).
+	if active, err := h.store.UserActive(userID); err != nil || !active {
+		h.fail(w, r, provider, "account_disabled", fmt.Errorf("account %s is disabled", username))
+		return
+	}
 
+	// The same MFA rules as password login apply: a user with TOTP enabled
+	// still has to enter a code, and when the cluster requires MFA a user
+	// without it only gets a session that can set it up.
+	_, totpEnabled, err := h.store.GetUserTOTP(r.Context(), userID)
+	if err != nil {
+		h.fail(w, r, provider, "account_failed", err)
+		return
+	}
+	if totpEnabled {
+		pending, err := auth.IssueScopedJWT(userID, username, h.jwtSecret, 5*time.Minute, auth.ScopeSSOTOTP)
+		if err != nil {
+			h.fail(w, r, provider, "token_failed", err)
+			return
+		}
+		NewBaseHandler(nil).Audit("SSO_TOTP_REQUIRED", r, "actor", username, "actor_id", userID, "sso_provider", provider)
+		http.Redirect(w, r, "/login#sso-totp="+pending, http.StatusFound)
+		return
+	}
+
+	settings, err := h.store.GetSystemSettings(r.Context())
+	if err != nil {
+		settings = store.SystemSettings{AuthSessionTimeoutMin: 1440}
+	}
 	ttl := 24 * time.Hour
-	if settings, err := h.store.GetSystemSettings(r.Context()); err == nil && settings.AuthSessionTimeoutMin > 0 {
+	if settings.AuthSessionTimeoutMin > 0 {
 		ttl = time.Duration(settings.AuthSessionTimeoutMin) * time.Minute
 	}
 
-	jwt, err := auth.IssueJWT(userID, username, h.jwtSecret, ttl)
+	var jwt string
+	mfaSetup := settings.AuthRequireMFA
+	if mfaSetup {
+		jwt, err = auth.IssueScopedJWT(userID, username, h.jwtSecret, 30*time.Minute, auth.ScopeMFASetup)
+	} else {
+		jwt, err = auth.IssueJWT(userID, username, h.jwtSecret, ttl)
+	}
 	if err != nil {
 		h.fail(w, r, provider, "token_failed", err)
 		return
@@ -221,7 +258,11 @@ func (h *SSOHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	// /login is where the hash gets consumed (see Login.tsx's sso-token
 	// handling) — not "/", which is a public marketing page in this
 	// frontend, not a protected dashboard.
-	http.Redirect(w, r, fmt.Sprintf("/login#sso-token=%s", jwt), http.StatusFound)
+	target := "/login#sso-token=" + jwt
+	if mfaSetup {
+		target += "&mfa-setup=1"
+	}
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 // fail records a failed SSO login and sends the browser back to the login

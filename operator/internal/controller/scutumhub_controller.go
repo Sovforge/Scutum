@@ -233,6 +233,12 @@ func (r *ScutumHubReconciler) reconcileClusterRole(ctx context.Context, hub *scu
 				Verbs: []string{"get", "list", "watch", "create", "update", "patch", "delete"},
 			},
 			{
+				// Read-only: the Kubernetes page's live event stream.
+				APIGroups: []string{""},
+				Resources: []string{"events"},
+				Verbs:     []string{"get", "list", "watch"},
+			},
+			{
 				APIGroups: []string{"apps"},
 				Resources: []string{"deployments", "statefulsets", "daemonsets", "replicasets"},
 				Verbs:     []string{"get", "list", "watch", "create", "update", "patch", "delete"},

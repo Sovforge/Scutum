@@ -11,10 +11,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"scutum/cmd/internal/clients"
@@ -377,7 +377,7 @@ func (h *KubernetesHandler) HandleK8sSummary(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// HandleApplyYAML pipes the request body YAML to kubectl apply -f -.
+// HandleApplyYAML applies the request body YAML with server-side apply.
 func (h *KubernetesHandler) HandleApplyYAML(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 512*1024))
 	if err != nil {
@@ -401,32 +401,16 @@ func (h *KubernetesHandler) HandleApplyYAML(w http.ResponseWriter, r *http.Reque
 
 	out, err := h.applyYAMLLocally(r.Context(), body)
 	if err != nil {
+		// The manifest could not be applied (invalid YAML, unknown kind,
+		// rejected by the API server); out says which object and why.
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusUnprocessableEntity)
 		json.NewEncoder(w).Encode(map[string]string{"error": out})
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"output": out})
-}
-
-// applyYAMLLocally pipes body to `kubectl apply -f -` on this node. Pure
-// exec logic, no HTTP concerns — shared by HandleApplyYAML (after its
-// proxy/secret-resolution checks) and the GitOps reconciler, which applies
-// manifests in-process without an HTTP round trip. On failure the returned
-// string is the command's combined output.
-func (h *KubernetesHandler) applyYAMLLocally(ctx context.Context, body []byte) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "kubectl", "apply", "-f", "-")
-	cmd.Stdin = bytes.NewReader(body)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return string(out), fmt.Errorf("kubectl apply failed")
-	}
-	return string(out), nil
 }
 
 // HandleScale handles POST /k8s/{ns}/deployments/{name}/scale?replicas=3
@@ -708,6 +692,8 @@ func (h *KubernetesHandler) HandleTerminal(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	audit("TERMINAL_SESSION_STARTED", r, "namespace", namespace, "pod", pod, "container", container)
+
 	browserConn, err := utils.UpgradeToWebSocket(w, r)
 	if err != nil {
 		return
@@ -726,40 +712,52 @@ func (h *KubernetesHandler) HandleTerminal(w http.ResponseWriter, r *http.Reques
 	}
 	defer k8sConn.Close()
 
+	// The API server speaks WebSocket too (v4.channel.k8s.io): every frame's
+	// payload starts with a channel byte (0 stdin, 1 stdout, 2 stderr, 3
+	// error), and frames sent to it must be masked like any client's.
+	var k8sWriteMu sync.Mutex
+	writeK8s := func(op byte, data []byte) error {
+		k8sWriteMu.Lock()
+		defer k8sWriteMu.Unlock()
+		return utils.WriteMaskedWSFrame(k8sConn, op, data)
+	}
+
 	done := make(chan struct{})
 
-	// GOROUTINE A: Kubernetes -> Browser (STDOUT/STDERR)
+	// Kubernetes -> browser: stdout, stderr and the exec error channel.
 	go func() {
 		defer close(done)
-		buf := make([]byte, 4096)
 		for {
-			n, err := k8sReader.Read(buf)
-			if err != nil {
+			op, payload, err := utils.ReadWSFrameOp(k8sReader)
+			if err != nil || op == utils.WSOpClose {
 				return
 			}
-
-			// K8s multiplexed stream: first byte is channel ID.
-			// Channel 1 = stdout, Channel 2 = stderr.
-			if n > 1 && (buf[0] == 1 || buf[0] == 2) {
-				if err := utils.WriteWSFrame(browserConn, buf[1:n]); err != nil {
+			if op == utils.WSOpPing {
+				if writeK8s(utils.WSOpPong, payload) != nil {
+					return
+				}
+				continue
+			}
+			if len(payload) > 1 && payload[0] >= 1 && payload[0] <= 3 {
+				if err := utils.WriteWSFrame(browserConn, payload[1:]); err != nil {
 					return
 				}
 			}
 		}
 	}()
 
-	// GOROUTINE B: Browser -> Kubernetes (STDIN)
+	// Browser -> Kubernetes: keystrokes go to stdin (channel 0).
 	go func() {
 		for {
-			// Read and Unmask the WebSocket frame from the browser
-			payload, err := utils.ReadWSFrame(browserConn)
-			if err != nil {
+			op, payload, err := utils.ReadWSFrameOp(browserConn)
+			if err != nil || op == utils.WSOpClose {
+				k8sConn.Close()
 				return
 			}
-
-			// K8s Protocol: Every STDIN packet MUST start with byte 0x00
-			k8sInput := append([]byte{0}, payload...)
-			if _, err := k8sConn.Write(k8sInput); err != nil {
+			if op >= utils.WSOpClose { // ping/pong from the browser
+				continue
+			}
+			if writeK8s(0x2, append([]byte{0}, payload...)) != nil {
 				return
 			}
 		}

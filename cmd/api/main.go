@@ -239,28 +239,11 @@ func main() {
 			logger.Info("hub leader lease acquired", "holder_id", holderID)
 
 			// Restore wg0 from database state.
-			if configBytes, err := db.GetSecret(ctx, "wg0_config"); err == nil {
-				var cfg utils.InterfaceConfig
-				if err := json.Unmarshal(configBytes, &cfg); err == nil {
-					if privKey, err := db.GetWireGuardPrivateKey(ctx, "wg0"); err == nil {
-						cfg.PrivateKey = string(privKey)
-						if _, err := utils.SetupInterface(cfg); err != nil {
-							if !errors.Is(err, utils.ErrWireGuardUnavailable) {
-								logger.Error("failed to restore wg0 interface on startup", "error", err)
-							} else {
-								logger.Warn("wireguard is unavailable on this host; interface not restored")
-							}
-						} else {
-							logger.Info("restored wireguard interface wg0")
-							restoreWGPeers(ctx, db, logger)
-							if err := handlers.RestoreFederationPeers(ctx, db); err != nil {
-								logger.Warn("failed to restore some federation peers", "error", err)
-							}
-							if err := handlers.RestoreHubRoutes(ctx, db); err != nil {
-								logger.Warn("failed to restore routes through the hub", "error", err)
-							}
-						}
-					}
+			if err := restoreWG0(ctx, db); err != nil && !errors.Is(err, errNoWG0Config) {
+				if !errors.Is(err, utils.ErrWireGuardUnavailable) {
+					logger.Error("failed to restore wg0 interface on startup", "error", err)
+				} else {
+					logger.Warn("wireguard is unavailable on this host; interface not restored")
 				}
 			}
 
@@ -283,6 +266,31 @@ func main() {
 		} else {
 			logger.Info("another hub instance holds the leader lease; running as follower (API-only)")
 		}
+	}
+
+	// The instance that runs wg0 (the lease holder, or a fresh install that
+	// is about to set it up) has the healer watch it: if the interface
+	// disappears (deleted, module reloaded), it is rebuilt from the database
+	// and a healer.service_restart webhook is sent.
+	if isLeader || !setupCompleteAtStart {
+		healer.AddService(sync.ServiceEntry{
+			Name: "wireguard",
+			Check: func(ctx context.Context) error {
+				if !utils.IsWireGuardAvailable() {
+					return nil // nothing the healer can do on this host
+				}
+				if _, err := db.GetSecret(ctx, "wg0_config"); err != nil {
+					return nil // no mesh configured yet
+				}
+				if _, err := net.InterfaceByName("wg0"); err != nil {
+					return fmt.Errorf("wg0 missing: %w", err)
+				}
+				return nil
+			},
+			Restart: func(ctx context.Context) error {
+				return restoreWG0(ctx, db)
+			},
+		})
 	}
 
 	// --- TLS Configuration ---
@@ -393,24 +401,31 @@ func main() {
 	}
 	pusher := sync.NewPusher(sync.PushConfig{HMACKey: hmacKey})
 
-	// Register existing nodes as edges in background (with retry).
-	// For hub-type installs this also wires up FreshEndpoint lookups on healer peers.
+	// Keep the pusher and the healer in step with the node list. This runs at
+	// startup and then periodically, so nodes that join later (join tokens,
+	// a Remote finishing setup) are monitored and pushed to as well; before
+	// setup there is no install type yet and the round is simply skipped.
+	edges := newEdgeRegistry()
 	go func() {
-		for attempt := 1; attempt <= 5; attempt++ {
-			if err := registerEdges(ctx, db, pusher, healer, meshTLSConfig); err != nil {
-				logger.Error("background edge registration failed, retrying",
-					"attempt", attempt, "error", err)
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(time.Duration(attempt*2) * time.Second):
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		lastErr := ""
+		for {
+			if err := registerEdges(ctx, db, pusher, healer, meshTLSConfig, edges); err != nil {
+				if msg := err.Error(); msg != lastErr {
+					logger.Warn("edge registration incomplete, will retry", "error", err)
+					lastErr = msg
 				}
-				continue
+			} else if lastErr != "" || edges.rounds == 1 {
+				logger.Info("edges registered", "edges", pusher.EdgeCount())
+				lastErr = ""
 			}
-			logger.Info("registered existing edges")
-			return
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
 		}
-		logger.Error("edge registration failed after all attempts")
 	}()
 
 	// For remote installs: push our current WireGuard endpoint to
@@ -561,7 +576,7 @@ func main() {
 	operatorCtrl := handlers.NewOperatorHandler(db)
 	federationCtrl := handlers.NewFederationHandler(db)
 	nodeGroupsCtrl := handlers.NewNodeGroupsHandler(db)
-	complianceCtrl := handlers.NewComplianceHandler(db, "1.1.0")
+	complianceCtrl := handlers.NewComplianceHandler(db, handlers.Version)
 	webhookCtrl := handlers.NewWebhookHandler(db)
 	scimCtrl := handlers.NewSCIMHandler(db)
 	auditFwdCtrl := handlers.NewAuditForwarderHandler(db)
@@ -626,6 +641,7 @@ func main() {
 	apiMux.HandleFunc("GET /auth/sso/providers", ssoCtrl.HandleProviders)
 	apiMux.HandleFunc("GET /auth/sso/{provider}", ssoCtrl.HandleLogin)
 	apiMux.HandleFunc("GET /auth/sso/{provider}/callback", ssoCtrl.HandleCallback)
+	apiMux.Handle("POST /auth/sso/totp", rateLimitMW(authMW(http.HandlerFunc(authCtrl.HandleSSOTOTP))))
 
 	// Health + version (public)
 	apiMux.HandleFunc("GET /health", handlers.HealthHandler)
@@ -1372,7 +1388,51 @@ func loadOrGenerateHMACKey(ctx context.Context, db *store.Store, secretsDir stri
 	return key, nil
 }
 
-func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, healer *sync.Healer, clientTLSConfig *tls.Config) error {
+// edgeRegistry remembers what registerEdges last handed to the pusher, so a
+// periodic re-sync only replaces a sink when its target changed.
+type edgeRegistry struct {
+	sinks  map[string]string // node ID -> "apiBase|token"
+	rounds int
+}
+
+func newEdgeRegistry() *edgeRegistry {
+	return &edgeRegistry{sinks: make(map[string]string)}
+}
+
+// errNoWG0Config means this instance has no stored WireGuard interface.
+var errNoWG0Config = errors.New("no wg0 configuration stored")
+
+// restoreWG0 brings wg0 up from its stored configuration and puts back its
+// peers, federation peers and hub routes.
+func restoreWG0(ctx context.Context, db *store.Store) error {
+	configBytes, err := db.GetSecret(ctx, "wg0_config")
+	if err != nil {
+		return errNoWG0Config
+	}
+	var cfg utils.InterfaceConfig
+	if err := json.Unmarshal(configBytes, &cfg); err != nil {
+		return fmt.Errorf("decode wg0 config: %w", err)
+	}
+	privKey, err := db.GetWireGuardPrivateKey(ctx, "wg0")
+	if err != nil {
+		return fmt.Errorf("wg0 private key: %w", err)
+	}
+	cfg.PrivateKey = string(privKey)
+	if _, err := utils.SetupInterface(cfg); err != nil {
+		return err
+	}
+	logger.Info("restored wireguard interface wg0")
+	restoreWGPeers(ctx, db, logger)
+	if err := handlers.RestoreFederationPeers(ctx, db); err != nil {
+		logger.Warn("failed to restore some federation peers", "error", err)
+	}
+	if err := handlers.RestoreHubRoutes(ctx, db); err != nil {
+		logger.Warn("failed to restore routes through the hub", "error", err)
+	}
+	return nil
+}
+
+func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, healer *sync.Healer, clientTLSConfig *tls.Config, edges *edgeRegistry) error {
 	installType, err := db.GetInstallType(ctx)
 	if err != nil {
 		return fmt.Errorf("get install type: %w", err)
@@ -1387,16 +1447,24 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 	if err != nil {
 		return fmt.Errorf("list nodes: %w", err)
 	}
+	edges.rounds++
 
+	seen := make(map[string]bool, len(nodes))
+	var healPeers []sync.WGPeer
 	for _, node := range nodes {
 		// Only register nodes with the pusher if we are the hub and they are edge nodes.
 		if installType == store.InstallHub && node.Type == "remote" {
 			apiBase := roaming.NodeAPIBase(node.Address)
 			if apiBase != "" {
 				token, _ := db.GetSecret(ctx, "edge_token_"+node.ID)
-				sink := sync.NewHTTPEdgeSink(node.ID, apiBase+"/sync", string(token), clientTLSConfig)
-				pusher.Register(sink)
-				logger.Info("registered edge", "node_id", node.ID)
+				seen[node.ID] = true
+				sig := apiBase + "|" + string(token)
+				if edges.sinks[node.ID] != sig {
+					sink := sync.NewHTTPEdgeSink(node.ID, apiBase+"/sync", string(token), clientTLSConfig)
+					pusher.Register(sink)
+					edges.sinks[node.ID] = sig
+					logger.Info("registered edge", "node_id", node.ID)
+				}
 			}
 		}
 
@@ -1408,7 +1476,7 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 			shouldHeal = (node.Type == "hub")
 		}
 
-		if !shouldHeal {
+		if !shouldHeal || node.PublicKey == "" {
 			continue
 		}
 
@@ -1420,7 +1488,7 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 			if p.NodeID == node.ID {
 				nodeID := node.ID        // capture for closure
 				pubKey := node.PublicKey // capture for closure
-				healer.AddPeer(sync.WGPeer{
+				healPeers = append(healPeers, sync.WGPeer{
 					NodeID:     nodeID,
 					IfaceName:  "wg0",
 					PublicKey:  pubKey,
@@ -1441,6 +1509,14 @@ func registerEdges(ctx context.Context, db *store.Store, pusher *sync.Pusher, he
 			}
 		}
 	}
+	for id := range edges.sinks {
+		if !seen[id] {
+			pusher.Deregister(id)
+			delete(edges.sinks, id)
+			logger.Info("deregistered edge", "node_id", id)
+		}
+	}
+	healer.SetNodePeers(healPeers)
 	return nil
 }
 

@@ -22,9 +22,9 @@ func NewSyncHandler(db *store.Store, pusher *sync.Pusher, mesh *MeshPusher, tlsC
 }
 
 type RegisterEdgeRequest struct {
-	NodeID  string `json:"node_id"`
-	URL     string `json:"url"`
-	Token   string `json:"token"`
+	NodeID string `json:"node_id"`
+	URL    string `json:"url"`
+	Token  string `json:"token"`
 }
 
 func (h *SyncHandler) HandleRegisterEdge(w http.ResponseWriter, r *http.Request) {

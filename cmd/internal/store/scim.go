@@ -8,11 +8,11 @@ import (
 )
 
 type SCIMUser struct {
-	ID           string
-	Username     string
-	Email        string
-	Active       bool
-	CreatedAt    time.Time
+	ID        string
+	Username  string
+	Email     string
+	Active    bool
+	CreatedAt time.Time
 }
 
 type SCIMTokenInfo struct {

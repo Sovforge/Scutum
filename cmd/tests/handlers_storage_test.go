@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
-	"testing"
 	"scutum/cmd/internal/handlers"
 	"scutum/cmd/internal/store"
+	"strings"
+	"testing"
 )
 
 func TestStorageHandler(t *testing.T) {
@@ -68,4 +68,3 @@ func TestStorageHandler(t *testing.T) {
 		}
 	})
 }
-

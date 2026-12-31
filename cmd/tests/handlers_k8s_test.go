@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"testing"
-	"strings"
-	"scutum/cmd/internal/handlers"
 	"scutum/cmd/internal/clients"
+	"scutum/cmd/internal/handlers"
+	"strings"
+	"testing"
 )
 
 func TestKubernetesHandler(t *testing.T) {
@@ -25,7 +25,7 @@ func TestKubernetesHandler(t *testing.T) {
 	}))
 	defer server.Close()
 
-	// Using reflection or a helper to set unexported client if needed, 
+	// Using reflection or a helper to set unexported client if needed,
 	// but here we can just create a new handler and inject a client if possible.
 	// NewKubernetesHandler uses in-cluster config by default.
 	// For testing, we can use a custom constructor or a helper.

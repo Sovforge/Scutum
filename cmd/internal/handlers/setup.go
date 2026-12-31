@@ -470,6 +470,9 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 		h.onComplete(provider)
 	}
 
+	NewBaseHandler(nil).Audit("SETUP_COMPLETED", r,
+		"actor", req.Admin.Username, "actor_id", adminID,
+		"install_type", req.InstallType, "kms_provider", cfg.Provider)
 	if h.setupCodePath != "" {
 		os.Remove(h.setupCodePath)
 	}

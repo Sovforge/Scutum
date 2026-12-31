@@ -61,6 +61,7 @@ var mysqlUpgrades = []string{
 	`ALTER TABLE users ADD COLUMN lockout_level INT NOT NULL DEFAULT 0`,
 	`ALTER TABLE users ADD COLUMN retry_after BIGINT NOT NULL DEFAULT 0`,
 	`ALTER TABLE users ADD COLUMN locked TINYINT NOT NULL DEFAULT 0`,
+	`ALTER TABLE audit_forwarders ADD COLUMN forward_cursor TEXT`,
 	`ALTER TABLE nodes ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'approved'`,
 	// alert tables
 	"CREATE TABLE IF NOT EXISTS alert_rules (\n" +
@@ -112,7 +113,7 @@ var mysqlUpgrades = []string{
 	)`,
 	`CREATE TABLE IF NOT EXISTS otel_metrics (
 		id         VARCHAR(255) PRIMARY KEY,
-		time       TIMESTAMP NOT NULL,
+		time       TIMESTAMP(6) NOT NULL,
 		name       VARCHAR(255) NOT NULL,
 		service    VARCHAR(255) NOT NULL DEFAULT '',
 		source     VARCHAR(50) NOT NULL DEFAULT '',
@@ -121,6 +122,12 @@ var mysqlUpgrades = []string{
 		labels     JSON,
 		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
+	// Log and trace times keep microseconds, so entries written within the
+	// same second stay in order (MySQL's plain TIMESTAMP drops fractions).
+	`ALTER TABLE audit_logs MODIFY time TIMESTAMP(6) NOT NULL`,
+	`ALTER TABLE system_logs MODIFY time TIMESTAMP(6) NOT NULL`,
+	`ALTER TABLE traces MODIFY time TIMESTAMP(6) NOT NULL`,
+	`ALTER TABLE otel_metrics MODIFY time TIMESTAMP(6) NOT NULL`,
 }
 
 // Migrate runs the schema one statement at a time: the driver rejects
@@ -349,7 +356,7 @@ CREATE TABLE IF NOT EXISTS recovery_codes (
 
 CREATE TABLE IF NOT EXISTS audit_logs (
     id         VARCHAR(255) PRIMARY KEY,
-    time       TIMESTAMP NOT NULL,
+    time       TIMESTAMP(6) NOT NULL,
     action     VARCHAR(255) NOT NULL,
     actor      VARCHAR(255) NOT NULL DEFAULT '',
     actor_id   VARCHAR(255) NOT NULL DEFAULT '',
@@ -364,7 +371,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 CREATE TABLE IF NOT EXISTS system_logs (
     id         VARCHAR(255) PRIMARY KEY,
-    time       TIMESTAMP NOT NULL,
+    time       TIMESTAMP(6) NOT NULL,
     level      VARCHAR(20) NOT NULL,
     message    TEXT NOT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -372,7 +379,7 @@ CREATE TABLE IF NOT EXISTS system_logs (
 
 CREATE TABLE IF NOT EXISTS traces (
     id          VARCHAR(255) PRIMARY KEY,
-    time        TIMESTAMP NOT NULL,
+    time        TIMESTAMP(6) NOT NULL,
     name        VARCHAR(255) NOT NULL,
     duration_ms BIGINT NOT NULL,
     status      VARCHAR(20) NOT NULL,

@@ -65,13 +65,13 @@ type otlpTracesPayload struct {
 		} `json:"resource"`
 		ScopeSpans []struct {
 			Spans []struct {
-				TraceID           string       `json:"traceId"`
-				SpanID            string       `json:"spanId"`
-				ParentSpanID      string       `json:"parentSpanId"`
-				Name              string       `json:"name"`
-				Kind              int          `json:"kind"`
-				StartTimeUnixNano json.Number  `json:"startTimeUnixNano"`
-				EndTimeUnixNano   json.Number  `json:"endTimeUnixNano"`
+				TraceID           string      `json:"traceId"`
+				SpanID            string      `json:"spanId"`
+				ParentSpanID      string      `json:"parentSpanId"`
+				Name              string      `json:"name"`
+				Kind              int         `json:"kind"`
+				StartTimeUnixNano json.Number `json:"startTimeUnixNano"`
+				EndTimeUnixNano   json.Number `json:"endTimeUnixNano"`
 				Status            struct {
 					Code    int    `json:"code"`
 					Message string `json:"message"`
@@ -245,17 +245,17 @@ type otlpMetricsPayload struct {
 }
 
 type otlpNumberDataPoint struct {
-	TimeUnixNano  json.Number  `json:"timeUnixNano"`
-	AsDouble      *float64     `json:"asDouble"`
-	AsInt         *json.Number `json:"asInt"`
-	Attributes    []otlpKV     `json:"attributes"`
+	TimeUnixNano json.Number  `json:"timeUnixNano"`
+	AsDouble     *float64     `json:"asDouble"`
+	AsInt        *json.Number `json:"asInt"`
+	Attributes   []otlpKV     `json:"attributes"`
 }
 
 type otlpHistogramDataPoint struct {
-	TimeUnixNano json.Number  `json:"timeUnixNano"`
-	Count        json.Number  `json:"count"`
-	Sum          *float64     `json:"sum"`
-	Attributes   []otlpKV     `json:"attributes"`
+	TimeUnixNano json.Number `json:"timeUnixNano"`
+	Count        json.Number `json:"count"`
+	Sum          *float64    `json:"sum"`
+	Attributes   []otlpKV    `json:"attributes"`
 }
 
 func (dp otlpNumberDataPoint) floatValue() float64 {

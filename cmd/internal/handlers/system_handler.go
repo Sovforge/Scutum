@@ -26,10 +26,10 @@ func NewSystemHandler(stats statsStore, nodes nodeProxyStore) *SystemHandler {
 }
 
 type tlsModeResponse struct {
-	Mode     string `json:"mode"`              // "acme" | "manual" | "none"
-	Domain   string `json:"domain,omitempty"`  // ACME only
-	Email    string `json:"email,omitempty"`   // ACME only
-	Staging  bool   `json:"staging,omitempty"` // ACME only
+	Mode     string `json:"mode"`                // "acme" | "manual" | "none"
+	Domain   string `json:"domain,omitempty"`    // ACME only
+	Email    string `json:"email,omitempty"`     // ACME only
+	Staging  bool   `json:"staging,omitempty"`   // ACME only
 	CertFile string `json:"cert_file,omitempty"` // manual only
 }
 

@@ -2,8 +2,8 @@ package tests
 
 import (
 	"context"
-	"testing"
 	"scutum/cmd/internal/sync"
+	"testing"
 )
 
 type mockEdgeSink struct {
@@ -23,7 +23,7 @@ func (m *mockEdgeSink) Send(ctx context.Context, p sync.SyncPayload) error {
 func TestPusher(t *testing.T) {
 	key := []byte("secret")
 	p := sync.NewPusher(sync.PushConfig{HMACKey: key})
-	
+
 	sink := &mockEdgeSink{id: "edge-1"}
 	p.Register(sink)
 
@@ -77,7 +77,6 @@ func TestEdgeApplier(t *testing.T) {
 		t.Error("expected applyFn NOT to be called for replay")
 	}
 }
-
 
 // I'll add a helper to pusher_test.go to sign payloads if I can't access unexported fields.
 // Actually, I can't access unexported fields in package tests.

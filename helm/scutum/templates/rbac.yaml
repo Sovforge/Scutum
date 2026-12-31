@@ -26,6 +26,11 @@ rules:
       - secrets
       - serviceaccounts
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Read-only: the Kubernetes page's live event stream.
+  - apiGroups: [""]
+    resources:
+      - events
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
     resources:
       - deployments

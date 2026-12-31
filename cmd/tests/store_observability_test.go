@@ -2,10 +2,10 @@ package tests
 
 import (
 	"context"
-	"testing"
-	"time"
 	"scutum/cmd/internal/store"
 	"scutum/cmd/internal/utils"
+	"testing"
+	"time"
 )
 
 func TestStoreObservability(t *testing.T) {
@@ -84,5 +84,3 @@ func TestStoreObservability(t *testing.T) {
 		}
 	})
 }
-
-

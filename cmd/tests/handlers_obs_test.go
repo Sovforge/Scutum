@@ -4,9 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"testing"
 	"scutum/cmd/internal/handlers"
 	"scutum/cmd/internal/utils"
+	"testing"
 )
 
 type mockObsStore struct {

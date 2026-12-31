@@ -27,6 +27,11 @@ type jwtPayload struct {
 // when the cluster requires MFA and the user hasn't enabled it yet.
 const ScopeMFASetup = "mfa_setup"
 
+// ScopeSSOTOTP marks the short session an SSO login gets when the user has
+// TOTP enabled: it can only be exchanged for a full session with a valid
+// authenticator code (POST /auth/sso/totp).
+const ScopeSSOTOTP = "sso_totp"
+
 // IssueScopedJWT is IssueJWT for a session limited to scope.
 func IssueScopedJWT(userID, username string, secret []byte, ttl time.Duration, scope string) (string, error) {
 	return issueJWT(userID, username, secret, ttl, scope)

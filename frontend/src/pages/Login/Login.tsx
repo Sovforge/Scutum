@@ -7,7 +7,7 @@ import TextField from '../../components/ui/TextField/TextField'
 import PasswordField from '../../components/ui/PasswordField/PasswordField'
 import Checkbox from '../../components/ui/Checkbox/Checkbox'
 import Callout from '../../components/ui/Callout/Callout'
-import { ApiError, getSSOProviders, login, setToken, type SSOProvider } from '../../lib/api'
+import { ApiError, getSSOProviders, login, setToken, ssoTotp, type SSOProvider } from '../../lib/api'
 import styles from './Login.module.css'
 
 // Reason codes the SSO callback sends back as #sso-error=<code>.
@@ -20,6 +20,7 @@ const SSO_ERRORS: Record<string, string> = {
   userinfo_failed: 'Could not read your profile from the identity provider.',
   account_failed: 'Signed in, but your Scutum account could not be set up. Contact an administrator.',
   account_locked: 'This account is locked after repeated failed logins. An administrator has to unlock it.',
+  account_disabled: 'This account is disabled. Contact an administrator.',
   token_failed: 'Signed in, but no session could be issued. Please try again.',
 }
 
@@ -34,15 +35,29 @@ function Login() {
 
   const [totpRequired, setTotpRequired] = useState(false)
   const [totpCode, setTotpCode] = useState('')
+  // Pending session from an SSO login that still needs the TOTP code.
+  const [ssoPending, setSsoPending] = useState('')
 
   useEffect(() => {
     const hash = window.location.hash
     if (hash.startsWith('#sso-token=')) {
-      const token = hash.slice('#sso-token='.length)
+      const params = new URLSearchParams(hash.slice(1))
       history.replaceState(null, '', window.location.pathname + window.location.search)
-      setToken(token)
-      navigate('/dashboard', { replace: true })
+      setToken(params.get('sso-token') ?? '')
+      // The cluster requires MFA and this account has none yet: the session
+      // can only set it up.
+      if (params.get('mfa-setup') === '1') {
+        navigate('/account', { replace: true, state: { forceMfaSetup: true } })
+      } else {
+        navigate('/dashboard', { replace: true })
+      }
       return
+    }
+    // SSO succeeded, but the account has TOTP enabled: ask for a code.
+    if (hash.startsWith('#sso-totp=')) {
+      setSsoPending(hash.slice('#sso-totp='.length))
+      history.replaceState(null, '', window.location.pathname + window.location.search)
+      setTotpRequired(true)
     }
     if (hash.startsWith('#sso-error=')) {
       const code = decodeURIComponent(hash.slice('#sso-error='.length))
@@ -93,7 +108,7 @@ function Login() {
     setError('')
     setLoading(true)
     try {
-      const res = await login(identity, password, totpCode)
+      const res = ssoPending ? await ssoTotp(ssoPending, totpCode) : await login(identity, password, totpCode)
       setToken(res.token!)
       navigate('/dashboard')
     } catch (e) {
@@ -177,6 +192,7 @@ function Login() {
             onClick={() => {
               setTotpRequired(false)
               setTotpCode('')
+              setSsoPending('')
             }}
           >
             Back
