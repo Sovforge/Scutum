@@ -54,9 +54,13 @@ type EncryptionSetup struct {
 	Key []byte
 	// KeyCreated is true when a new key was generated this run.
 	KeyCreated bool
-	// BackupPath is set when an existing plain database was encrypted; the
-	// original is kept there.
-	BackupPath string
+	// Converted is true when an existing plain database was encrypted this
+	// run (and its plaintext removed).
+	Converted bool
+	// RemovedPlaintext lists unencrypted copies that were deleted: the
+	// original of a conversion, or a leftover "<db>.pre-encryption" from
+	// an older version.
+	RemovedPlaintext []string
 }
 
 // PrepareSQLiteEncryption decides whether the SQLite database at dbPath is
@@ -65,7 +69,11 @@ type EncryptionSetup struct {
 //   - Encryption is on when enable is set or a key file already exists (so
 //     unsetting DB_ENCRYPTION never makes an encrypted database unreadable).
 //   - An encrypted database without its key file is an error.
-//   - A plain database is encrypted in place, keeping the original as backup.
+//   - A plain database is encrypted in place. The plaintext is deleted once
+//     the encrypted copy is verified to hold every row of it.
+//   - A leftover plaintext copy next to an encrypted database (kept by older
+//     versions as "<db>.pre-encryption") is deleted once the encrypted
+//     database passes an integrity check.
 func PrepareSQLiteEncryption(ctx context.Context, provider kms.Provider, dbPath, keyPath string, enable bool) (EncryptionSetup, error) {
 	_, statErr := os.Stat(keyPath)
 	keyExists := statErr == nil
@@ -89,13 +97,99 @@ func PrepareSQLiteEncryption(ctx context.Context, provider kms.Provider, dbPath,
 	}
 	setup := EncryptionSetup{Key: key, KeyCreated: created}
 	if exists && !encrypted {
-		backup, err := EncryptSQLiteFile(ctx, dbPath, key)
+		removed, err := EncryptSQLiteFile(ctx, dbPath, key)
 		if err != nil {
 			return EncryptionSetup{}, fmt.Errorf("encrypt existing database: %w", err)
 		}
-		setup.BackupPath = backup
+		setup.Converted = true
+		setup.RemovedPlaintext = removed
+	}
+	if exists {
+		removed, err := removeLeftoverPlaintext(ctx, dbPath, key)
+		if err != nil {
+			return EncryptionSetup{}, err
+		}
+		setup.RemovedPlaintext = append(setup.RemovedPlaintext, removed...)
 	}
 	return setup, nil
+}
+
+// sqliteSidecars are the suffixes of a SQLite database's companion files.
+var sqliteSidecars = []string{"", "-wal", "-shm", "-journal"}
+
+// removeLeftoverPlaintext deletes "<dbPath>.pre-encryption" (and its
+// companion files), the unencrypted original older versions kept after a
+// conversion, once the encrypted database at dbPath passes an integrity
+// check with key.
+func removeLeftoverPlaintext(ctx context.Context, dbPath string, key []byte) ([]string, error) {
+	leftover := dbPath + ".pre-encryption"
+	if _, err := os.Stat(leftover); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	db, err := (&SQLiteDriver{Key: key}).Open(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("open encrypted database: %w", err)
+	}
+	err = checkIntegrity(ctx, db)
+	db.Close()
+	if err != nil {
+		return nil, fmt.Errorf("encrypted database failed its integrity check, keeping %s: %w", leftover, err)
+	}
+	return removeSQLiteFiles(leftover)
+}
+
+// removeSQLiteFiles deletes a database file and its companion files and
+// returns the ones that existed.
+func removeSQLiteFiles(path string) ([]string, error) {
+	var removed []string
+	for _, suffix := range sqliteSidecars {
+		f := path + suffix
+		if err := os.Remove(f); err == nil {
+			removed = append(removed, f)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return removed, fmt.Errorf("remove plaintext %s: %w", f, err)
+		}
+	}
+	return removed, nil
+}
+
+// checkIntegrity runs SQLite's full integrity check.
+func checkIntegrity(ctx context.Context, db *sql.DB) error {
+	var res string
+	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&res); err != nil {
+		return err
+	}
+	if res != "ok" {
+		return fmt.Errorf("integrity check: %s", res)
+	}
+	return nil
+}
+
+// tableRowCounts returns the number of rows in every user table.
+func tableRowCounts(ctx context.Context, db *sql.DB) (map[string]int64, error) {
+	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+	if err != nil {
+		return nil, err
+	}
+	var tables []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		tables = append(tables, t)
+	}
+	rows.Close()
+	counts := make(map[string]int64, len(tables))
+	for _, t := range tables {
+		var n int64
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM `+quoteIdent(t)).Scan(&n); err != nil {
+			return nil, fmt.Errorf("count %s: %w", t, err)
+		}
+		counts[t] = n
+	}
+	return counts, nil
 }
 
 // LoadOrCreateDBKey unseals the database key at path, creating and sealing a
@@ -190,48 +284,84 @@ func SQLiteFileState(path string) (exists, encrypted bool, err error) {
 }
 
 // EncryptSQLiteFile converts the plain database at path into an encrypted one
-// in place. The original is kept as backupPath for the operator to delete once
-// they've confirmed the encrypted database works.
-func EncryptSQLiteFile(ctx context.Context, path string, key []byte) (backupPath string, err error) {
+// in place. The encrypted copy must pass an integrity check and hold exactly
+// as many rows in every table as the original before anything is replaced;
+// then the plaintext original is deleted. It returns the deleted files.
+func EncryptSQLiteFile(ctx context.Context, path string, key []byte) (removed []string, err error) {
 	tmp := path + ".encrypting"
-	for _, f := range []string{tmp, tmp + "-journal", tmp + "-wal", tmp + "-shm"} {
-		_ = os.Remove(f)
+	for _, suffix := range sqliteSidecars {
+		_ = os.Remove(tmp + suffix)
 	}
+	defer func() {
+		if err != nil {
+			for _, suffix := range sqliteSidecars {
+				_ = os.Remove(tmp + suffix)
+			}
+		}
+	}()
 
 	src, err := sql.Open("sqlite3", sqliteURI(path, nil))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	_, err = src.ExecContext(ctx, `VACUUM INTO ?`, sqliteURI(tmp, key))
+	want, err := tableRowCounts(ctx, src)
+	if err == nil {
+		_, err = src.ExecContext(ctx, `VACUUM INTO ?`, sqliteURI(tmp, key))
+	}
 	src.Close()
 	if err != nil {
-		return "", fmt.Errorf("copy into encrypted database: %w", err)
+		return nil, fmt.Errorf("copy into encrypted database: %w", err)
 	}
 
 	dst, err := (&SQLiteDriver{Key: key}).Open(tmp)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	err = normalizeGoTimestamps(ctx, dst)
+	if err == nil {
+		err = verifyCopy(ctx, dst, want)
+	}
 	if cerr := dst.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return "", fmt.Errorf("convert timestamps: %w", err)
+		return nil, fmt.Errorf("encrypted copy not usable, plain database left as it was: %w", err)
 	}
 
-	backupPath = path + ".pre-encryption"
-	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+	// Swap: the plain files move aside, the encrypted copy takes their place,
+	// then the plaintext is deleted. A crash in between leaves at most a
+	// "<db>.pre-encryption" copy, which the next start removes once the
+	// encrypted database checks out (see removeLeftoverPlaintext).
+	aside := path + ".pre-encryption"
+	for _, suffix := range sqliteSidecars {
 		if _, statErr := os.Stat(path + suffix); statErr == nil {
-			if err := os.Rename(path+suffix, backupPath+suffix); err != nil {
-				return "", fmt.Errorf("keep plain database as backup: %w", err)
+			if err := os.Rename(path+suffix, aside+suffix); err != nil {
+				return nil, fmt.Errorf("move plain database aside: %w", err)
 			}
 		}
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		return "", fmt.Errorf("move encrypted database into place: %w", err)
+		return nil, fmt.Errorf("move encrypted database into place: %w", err)
 	}
-	return backupPath, nil
+	return removeSQLiteFiles(aside)
+}
+
+// verifyCopy checks that db passes an integrity check and has the same row
+// count as want in every table.
+func verifyCopy(ctx context.Context, db *sql.DB, want map[string]int64) error {
+	if err := checkIntegrity(ctx, db); err != nil {
+		return err
+	}
+	got, err := tableRowCounts(ctx, db)
+	if err != nil {
+		return err
+	}
+	for t, n := range want {
+		if got[t] != n {
+			return fmt.Errorf("table %s has %d rows, the original %d", t, got[t], n)
+		}
+	}
+	return nil
 }
 
 // normalizeGoTimestamps rewrites values the plain driver stored in

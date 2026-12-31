@@ -150,6 +150,53 @@ func (s *Store) GetConfigForClient(_ *tls.ClientHelloInfo) (*tls.Config, error) 
 	return cfg, nil
 }
 
+// ClientCertificate is set as tls.Config.GetClientCertificate for calls
+// this node makes to other nodes: with mTLS (CA_CERT_FILE) every node
+// demands a client certificate, and a node presents its own (current)
+// certificate. Such a certificate needs the clientAuth extended key usage
+// (or no EKU at all) to be accepted.
+func (s *Store) ClientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.cert == nil {
+		return &tls.Certificate{}, nil // no certificate: the server decides
+	}
+	return s.cert, nil
+}
+
+// VerifyMeshPeer is set as tls.Config.VerifyPeerCertificate (with
+// InsecureSkipVerify) for calls to other nodes. It checks that the peer's
+// certificate chains to the configured CA, but not the host name: nodes call
+// each other by mesh IP, which certificates usually don't list, and these
+// calls already run inside WireGuard and are HMAC-signed.
+func (s *Store) VerifyMeshPeer(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+	s.mu.RLock()
+	pool := s.caPool
+	s.mu.RUnlock()
+	if pool == nil {
+		return fmt.Errorf("no CA configured to verify the peer")
+	}
+	if len(rawCerts) == 0 {
+		return fmt.Errorf("peer presented no certificate")
+	}
+	leaf, err := x509.ParseCertificate(rawCerts[0])
+	if err != nil {
+		return fmt.Errorf("parse peer certificate: %w", err)
+	}
+	inter := x509.NewCertPool()
+	for _, raw := range rawCerts[1:] {
+		if c, err := x509.ParseCertificate(raw); err == nil {
+			inter.AddCert(c)
+		}
+	}
+	_, err = leaf.Verify(x509.VerifyOptions{
+		Roots:         pool,
+		Intermediates: inter,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	})
+	return err
+}
+
 // RotateServerCert validates the given PEM cert/key pair, persists them to
 // the configured cert/key file paths, and swaps them into the live store.
 // New connections pick up the new cert immediately; connections already in

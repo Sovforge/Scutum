@@ -585,7 +585,7 @@ Environment variables:
 | `LOG_LEVEL` | `info` | Log verbosity at startup: `debug`, `info`, `warn`, or `error`. It can also be changed at runtime under **Settings** |
 | `CERT_FILE` | `$SECRETS_DIR/server.crt` | Path to the TLS certificate |
 | `KEY_FILE` | `$SECRETS_DIR/server.key` | Path to the TLS private key |
-| `CA_CERT_FILE` | *(unset)* | Path to a CA certificate to enable mTLS client verification |
+| `CA_CERT_FILE` | *(unset)* | Path to a CA certificate to enable mTLS: every client, including the other nodes, must present a certificate from this CA. Nodes present their own `CERT_FILE` when calling each other, so give node certificates both the `serverAuth` and `clientAuth` extended key usages (or none). Node-to-node calls check the chain to this CA but not the host name, since nodes are reached by mesh IP. Join tokens aren't available; enroll Remotes manually |
 | `ACME_DOMAIN` | *(unset)* | Enable Let's Encrypt auto-TLS for this domain (disables manual cert) |
 | `ACME_EMAIL` | *(unset)* | Contact email for Let's Encrypt expiry notifications |
 | `ACME_STAGING` | `false` | Use Let's Encrypt staging environment |
@@ -608,7 +608,7 @@ Secrets (WireGuard keys, HMAC keys, OIDC client secrets, …) are always sealed 
 
 - Every page of the database and its journal is encrypted with [Adiantum](https://github.com/ncruces/go-sqlite3/tree/main/vfs/adiantum) (XChaCha12 + AES), using a random 256-bit key.
 - The key is stored only sealed by the KMS, in `$SECRETS_DIR/db.key`. When the setup wizard switches the KMS provider, the key is re-sealed with the new one.
-- An existing unencrypted database is converted on the first start with `DB_ENCRYPTION=true`. The original is kept next to it as `scutum.db.pre-encryption`; delete it once you've confirmed everything works.
+- An existing unencrypted database is converted on the first start with `DB_ENCRYPTION=true`. The encrypted copy must pass SQLite's integrity check and hold every row of the original before it replaces it; then the unencrypted file is deleted, so no plaintext copy stays on disk. (A `scutum.db.pre-encryption` left by older versions is deleted the same way on the next start.) Take a backup first if you want to keep an unencrypted copy elsewhere.
 - Once `db.key` exists, encryption stays on even if `DB_ENCRYPTION` is unset, so the database never becomes unreadable by accident.
 - Backups (`/admin/backups`) copy the encrypted file as is. To restore one you need `db.key` **and** the KMS it was sealed with (for the default local KMS, `$SECRETS_DIR/master.key`). Back up `$SECRETS_DIR` separately from `$DATA_DIR`.
 - Restoring a SQLite backup (Settings → Backup, or `POST /admin/backups/{id}/restore`) stages it and applies it on the next start, before the database is opened. Changes made between the restore and the restart are discarded, and the replaced database is kept as `scutum.db.before-restore`.
@@ -765,6 +765,22 @@ scrape_configs:
 ```
 
 A ready-made Grafana dashboard for these metrics is in [`contrib/grafana/scutum-dashboard.json`](contrib/grafana/scutum-dashboard.json) (Dashboards → Import).
+
+---
+
+## 🗝️ Secrets in deployments
+
+Store a value once under **Settings → Secrets** (`POST /api/secrets`, encrypted with the KMS) and reference it as `secret://<name>` anywhere in a Docker Compose file or a Kubernetes manifest. The hub replaces each reference with the real value when it deploys, so the value never has to sit in your repository, your GitOps source or the browser:
+
+```yaml
+services:
+  app:
+    image: ghcr.io/example/app
+    environment:
+      DB_PASSWORD: secret://db-pass
+```
+
+A reference to a secret that doesn't exist fails the deploy (`400`). Every deploy that resolves secrets writes a `SECRET_ACCESSED` audit entry naming them (never the values).
 
 ---
 
