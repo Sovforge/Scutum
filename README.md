@@ -472,7 +472,7 @@ Afterwards, rotate the key (Settings → Recovery) so the shares used are retire
 
 ## 💎 Scutum vs. The World
 
-Scutum manages Docker/Podman hosts and Kubernetes clusters over its own WireGuard mesh, from a control plane you host. It was built to manage machines **without SSH**, including immutable systems like ZimaOS, where you can't (or shouldn't) log in and change the host. Here is how it compares, including where the alternatives are stronger.
+Scutum manages Docker/Podman hosts and Kubernetes clusters over its own WireGuard mesh, from a control plane you host. It was built to manage machines **without SSH**, including immutable systems like ZimaOS, where you can't (or shouldn't) log in and change the host. It is a DevSecOps and fleet-management tool: secure access, policies, secrets, audit and compliance for the machines you run, rather than a developer platform. Here is how it compares, including where the alternatives are stronger.
 
 ### vs. Portainer
 Portainer is the closest match: a web UI for containers and Kubernetes across many machines. It reaches them through an agent port or its Edge agent tunnel. Scutum connects every node over an encrypted WireGuard mesh with NAT traversal, so nothing has to be exposed, and nodes behind NAT can still reach each other. Built in, and not part of Portainer CE: network policies between nodes, KMS-sealed secrets with multi-person key recovery, `secret://` references in deployments, audit forwarding to a SIEM, SCIM provisioning, MFA enforced by the API, and an EU CRA compliance report.
@@ -482,7 +482,7 @@ Portainer is the closest match: a web UI for containers and Kubernetes across ma
 ### vs. Coolify / Dokploy
 These are self-hosted PaaS tools: push to git and get a running app with a domain and TLS. They manage your servers over **SSH as root**. Scutum needs no SSH: each node runs a Scutum Remote and joins the mesh with a one-time token. It is also much lighter. One 123 MB image serves as both hub and Remote and uses about 20 MB of RAM when idle. Coolify's images add up to about 2 GB and it asks for 2 GB of RAM (measured December 2026).
 
-*Where they're ahead:* they build apps from source, set up domains and TLS for your apps through a reverse proxy, and offer one-click databases with backups. Scutum deploys images, Compose stacks and Kubernetes manifests; routing a domain to an app is up to you for now.
+*Where they're ahead:* developer convenience. They build apps from source, set up domains and TLS for your apps through a reverse proxy, and offer one-click databases with backups. Scutum doesn't try to be a PaaS: it deploys images, Compose stacks and Kubernetes manifests that your own pipeline builds, and puts its effort into securing and governing the machines they run on.
 
 ### vs. Tailscale / Headscale
 Tailscale and Headscale are excellent network overlays, but they stop at the network: deploying workloads, managing secrets and collecting telemetry need other tools. Scutum combines the mesh with deployment, secrets, policies and observability in one control plane you host.
