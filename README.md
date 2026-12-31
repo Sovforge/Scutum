@@ -451,10 +451,20 @@ graph TD
 - **Secure P2P Mesh**: Uses WireGuard to establish encrypted, high-performance tunnels between all nodes.
 - **Zero-Trust Enrollment**: Security is enforced through **explicit manual enrollment**. Nodes are never auto-discovered or auto-trusted.
 - **Enterprise Key Management (KMS)**: Secure master keys via HashiCorp Vault, AWS KMS, GCP, or Azure.
-- **Emergency Recovery**: Uses **Shamir's Secret Sharing (SSS)** for local KMS to split master keys into multiple recovery shares.
+- **Emergency Recovery**: Uses **Shamir's Secret Sharing (SSS)** for local KMS to split master keys into multiple recovery shares. A lost key is restored by several [key holders](#restoring-a-lost-kms-key) together — no single person can do it.
 - **Database Agnostic**: Supports **SQLite** for the edge (optionally [encrypted at rest](#encrypted-sqlite)), plus **PostgreSQL** and **MySQL** for HA clusters.
 - **Forensic Observability**: Native OpenTelemetry integration for live logs, metrics, and distributed traces: requests the hub relays to a node carry a W3C `traceparent` header, so hub and node spans join into one trace in any OTLP backend.
 - **Live Terminal**: Web-based `exec` access to both **Docker containers** and **Kubernetes pods**, routed directly through the mesh.
+
+---
+
+### Restoring a lost KMS key
+
+With the local KMS, setup splits the master key into recovery shares (by default 3, any 2 of which rebuild it) and shows them once. Hand them to different people. Everything in the database is sealed with that key, so if the key file (`$SECRETS_DIR/kms.key`) is lost, Scutum doesn't create a new one: it starts in **recovery mode**, where the web UI only shows the key recovery page and the rest of the API answers `503 kms_recovery_required`.
+
+Restoring takes several **key holders**, users with the `recovery:holder` permission (the built-in `key-holder` role; admins have it too). Each signs in on the recovery page with their own username, password and authenticator code, and submits their own share. A holder can submit only one share, and each share only once. When enough different holders have submitted shares to meet the threshold, Scutum rebuilds the key, checks it by decrypting the existing data, writes it back and restarts. If the shares don't rebuild this installation's key, the round is cleared and every holder submits again. Each step is in the audit log (`KMS_RECOVERY_SHARE_SUBMITTED`, `KMS_RECOVERY_SHARE_REJECTED`, `KMS_KEY_RESTORED`).
+
+Afterwards, rotate the key (Settings → Recovery) so the shares used are retired; the new key is written to the key file and new shares are issued. With an encrypted SQLite database (`DB_ENCRYPTION`), the user table is itself sealed by the missing key, so holders are checked (password and permission) only once the key has been rebuilt.
 
 ---
 

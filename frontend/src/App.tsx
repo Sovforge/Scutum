@@ -6,6 +6,7 @@ import About from './pages/About/About'
 import WhatsNew from './pages/WhatsNew/WhatsNew'
 import FAQ from './pages/FAQ/FAQ'
 import ForgotPassword from './pages/ForgotPassword/ForgotPassword'
+import RecoverKey from './pages/RecoverKey/RecoverKey'
 import Dashboard from './pages/Dashboard/Dashboard'
 import TV from './pages/TV/TV'
 import Nodes from './pages/Nodes/Nodes'
@@ -35,6 +36,7 @@ function App() {
       <Route path="/whats-new" element={<WhatsNew />} />
       <Route path="/faq" element={<FAQ />} />
       <Route path="/forgot" element={<ForgotPassword />} />
+      <Route path="/recover-key" element={<RecoverKey />} />
       <Route path="/dashboard" element={<Dashboard />} />
       <Route path="/tv" element={<TV />} />
       <Route path="/nodes" element={<Nodes />} />

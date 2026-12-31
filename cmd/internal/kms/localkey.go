@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,6 +20,69 @@ const erkDigestLabel = "scutum-erk-digest-v1"
 type LocalKeyProvider struct {
 	mu        sync.RWMutex
 	masterKey []byte
+	path      string // key file; SaveMasterKey writes the active key here
+}
+
+// ErrLocalKeyMissing is returned by LoadLocalKeyProvider when the key file
+// doesn't exist.
+var ErrLocalKeyMissing = errors.New("local KMS key file is missing")
+
+// LoadLocalKeyProvider is NewLocalKeyProvider for a key that must already
+// exist: once Scutum is set up, everything in the database is sealed with
+// that key, and generating a new one would leave it all unreadable.
+func LoadLocalKeyProvider(keyFilePath string) (*LocalKeyProvider, error) {
+	if _, err := os.Stat(keyFilePath); os.IsNotExist(err) {
+		return nil, fmt.Errorf("%w: %s", ErrLocalKeyMissing, keyFilePath)
+	}
+	return NewLocalKeyProvider(keyFilePath)
+}
+
+// NewLocalKeyProviderFromKey returns a provider for an existing 32-byte key
+// that SaveMasterKey writes to path.
+func NewLocalKeyProviderFromKey(key []byte, path string) (*LocalKeyProvider, error) {
+	if len(key) != 32 {
+		return nil, fmt.Errorf("master key must be 32 bytes, got %d", len(key))
+	}
+	k := make([]byte, 32)
+	copy(k, key)
+	return &LocalKeyProvider{masterKey: k, path: path}, nil
+}
+
+// SaveMasterKey writes the active key to the provider's key file,
+// atomically (temp file + rename), so a crash never leaves a half-written
+// key behind.
+func (p *LocalKeyProvider) SaveMasterKey() error {
+	p.mu.RLock()
+	key := append([]byte(nil), p.masterKey...)
+	path := p.path
+	p.mu.RUnlock()
+	if len(key) != 32 {
+		return fmt.Errorf("localkey: no active key to save")
+	}
+	if path == "" {
+		return fmt.Errorf("localkey: key file path unknown")
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".master-key-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := fmt.Fprintf(tmp, "%s\n", hex.EncodeToString(key)); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // NewLocalKeyProvider loads a 32-byte hex-encoded master key from a file.
@@ -38,7 +102,7 @@ func NewLocalKeyProvider(keyFilePath string) (*LocalKeyProvider, error) {
 	if len(key) != 32 {
 		return nil, fmt.Errorf("master key must be 32 bytes, got %d", len(key))
 	}
-	return &LocalKeyProvider{masterKey: key}, nil
+	return &LocalKeyProvider{masterKey: key, path: keyFilePath}, nil
 }
 
 func generateLocalKey(path string) (*LocalKeyProvider, error) {
@@ -59,7 +123,7 @@ func generateLocalKey(path string) (*LocalKeyProvider, error) {
 	if _, err := fmt.Fprintf(f, "%s\n", hex.EncodeToString(key)); err != nil {
 		return nil, fmt.Errorf("write master key: %w", err)
 	}
-	return &LocalKeyProvider{masterKey: key}, nil
+	return &LocalKeyProvider{masterKey: key, path: path}, nil
 }
 
 // Encrypt wraps plaintext (a DEK) using AES-256-GCM with the master key.

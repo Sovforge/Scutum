@@ -315,6 +315,18 @@ func EmergencyRecover(ctx context.Context, store SecretStore, provider Provider,
 		return nil, fmt.Errorf("load new master key: %w", err)
 	}
 
+	// Persist it. The DEKs are now sealed with the new key: if only memory
+	// held it, the next restart would load the old key file and nothing in
+	// the database could be decrypted. If writing fails, undo the rotation.
+	if saver, ok := provider.(interface{ SaveMasterKey() error }); ok {
+		if err := saver.SaveMasterKey(); err != nil {
+			if rerr := store.ReEncryptAllDEKs(ctx, newKey, oldKey); rerr == nil {
+				provider.LoadMasterKey(oldKey)
+			}
+			return nil, fmt.Errorf("save new master key: %w", err)
+		}
+	}
+
 	// Zero old key material.
 	for i := range oldKey {
 		oldKey[i] = 0

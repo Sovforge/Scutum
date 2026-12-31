@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 
 	"scutum/cmd/internal/kms"
 	"scutum/cmd/internal/store"
@@ -66,6 +67,7 @@ func (h *RecoveryHandler) HandleGenerateShares(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	recordRecoveryInfo(h.kms, n, t)
 	shareStrings := make([]string, len(shares))
 	for i, s := range shares {
 		shareStrings[i] = s.String()
@@ -125,6 +127,7 @@ func (h *RecoveryHandler) HandleRecover(w http.ResponseWriter, r *http.Request) 
 
 	base.Audit("RECOVERY_COMPLETED", r)
 
+	recordRecoveryInfo(h.kms, n, t)
 	shareStrings := make([]string, len(newShares))
 	for i, s := range newShares {
 		shareStrings[i] = s.String()
@@ -185,6 +188,7 @@ func (h *RecoveryHandler) HandleReissueShares(w http.ResponseWriter, r *http.Req
 
 	base.Audit("RECOVERY_REISSUE_COMPLETED", r)
 
+	recordRecoveryInfo(h.kms, n, t)
 	shareStrings := make([]string, len(newShares))
 	for i, s := range newShares {
 		shareStrings[i] = s.String()
@@ -196,4 +200,14 @@ func (h *RecoveryHandler) HandleReissueShares(w http.ResponseWriter, r *http.Req
 		Status:    "success",
 		NewShares: shareStrings,
 	})
+}
+
+// recordRecoveryInfo stores how many shares exist and how many are needed
+// next to the local key, for the KMS recovery page.
+func recordRecoveryInfo(provider kms.Provider, n, t int) {
+	if lp, ok := provider.(*kms.LocalKeyProvider); ok && lp.KeyFilePath() != "" {
+		if err := kms.WriteRecoveryInfo(filepath.Dir(lp.KeyFilePath()), n, t); err != nil && handlerLogger != nil {
+			handlerLogger.Warn("could not record recovery share count", "error", err)
+		}
+	}
 }

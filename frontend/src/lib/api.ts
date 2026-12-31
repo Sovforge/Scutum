@@ -67,6 +67,10 @@ async function request<T>(path: string, init?: RequestInit, nodeTarget?: Record<
         message = text.trim()
       }
     }
+    // The hub's KMS key is missing: only the key recovery page works.
+    if (res.status === 503 && message === 'kms_recovery_required' && window.location.pathname !== '/recover-key') {
+      window.location.assign('/recover-key')
+    }
     // The cluster requires MFA and this session may only set it up.
     if (res.status === 403 && message === 'mfa_setup_required' && window.location.pathname !== '/account') {
       window.location.assign('/account')
@@ -152,8 +156,25 @@ export interface SetupResponse {
   status?: 'restarting'
 }
 
-export function getSetupStatus(): Promise<{ complete: boolean }> {
+export function getSetupStatus(): Promise<{ complete: boolean; kms_recovery_required?: boolean }> {
   return get('/setup/status')
+}
+
+export interface KeyRecoveryStatus {
+  kms_recovery_required: boolean
+  threshold: number // 0 when this hub didn't record it
+  submitted: number
+  holders: string[]
+  deferred_auth: boolean
+  restored: boolean
+}
+
+export function getKeyRecoveryStatus(): Promise<KeyRecoveryStatus> {
+  return get('/recovery/key-status')
+}
+
+export function submitKeyShare(req: { username: string; password: string; share: string; totp_code?: string }): Promise<KeyRecoveryStatus> {
+  return post('/recovery/key-share', req)
 }
 
 export function runSetup(payload: SetupRequest): Promise<SetupResponse> {
