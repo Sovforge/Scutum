@@ -40,6 +40,7 @@
 - [🏷️ Node Groups and Labels](#%EF%B8%8F-node-groups-and-labels)
 - [🅰️ Ansible Inventory](#%F0%9F%85%B0%EF%B8%8F-ansible-inventory)
 - [📋 CRA Compliance Report](#-cra-compliance-report)
+- [🗝️ Secrets in Deployments](#%EF%B8%8F-secrets-in-deployments)
 - [🔔 Webhook Notifications](#-webhook-notifications)
 - [🔗 SCIM 2.0 Provisioning](#-scim-20-provisioning)
 - [📤 Audit Log Forwarding](#-audit-log-forwarding)
