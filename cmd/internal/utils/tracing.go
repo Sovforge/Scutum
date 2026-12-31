@@ -35,7 +35,7 @@ type TraceInfo struct {
 	ID        string
 	Name      string
 	StartTime time.Time
-	ParentID string
+	ParentID  string
 }
 
 func WithTrace(ctx context.Context, name string) context.Context {
@@ -48,7 +48,7 @@ func WithTrace(ctx context.Context, name string) context.Context {
 		ID:        traceID,
 		Name:      name,
 		StartTime: time.Now(),
-		ParentID: parentID,
+		ParentID:  parentID,
 	})
 }
 
@@ -63,7 +63,7 @@ type Span struct {
 	Start   time.Time
 	end     time.Time
 	err     error
-_attrs  []any
+	_attrs  []any
 	mu      sync.Mutex
 	Logger  *Logger
 }
@@ -154,9 +154,9 @@ func WrapError(err error, code, message string) *Error {
 }
 
 var (
-	ErrNotFound      = NewError("NOT_FOUND", "resource not found", nil)
+	ErrNotFound     = NewError("NOT_FOUND", "resource not found", nil)
 	ErrUnauthorized = NewError("UNAUTHORIZED", "authentication required", nil)
 	ErrForbidden    = NewError("FORBIDDEN", "permission denied", nil)
-	ErrInternal    = NewError("INTERNAL", "internal server error", nil)
-	ErrBadRequest  = NewError("BAD_REQUEST", "invalid request", nil)
+	ErrInternal     = NewError("INTERNAL", "internal server error", nil)
+	ErrBadRequest   = NewError("BAD_REQUEST", "invalid request", nil)
 )

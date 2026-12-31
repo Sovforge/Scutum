@@ -3,13 +3,13 @@ package tests
 import (
 	"context"
 	"log/slog"
-	"testing"
 	"scutum/cmd/internal/utils"
+	"testing"
 )
 
 func TestTracingUtils(t *testing.T) {
 	ctx := context.Background()
-	
+
 	// Test WithTrace and GetTrace
 	ctx = utils.WithTrace(ctx, "root")
 	trace, ok := utils.GetTrace(ctx)
@@ -33,7 +33,7 @@ func TestTracingUtils(t *testing.T) {
 		if err.Message != "test error" {
 			t.Errorf("error message mismatch: %s", err.Message)
 		}
-		
+
 		wrapped := utils.WrapError(err, "WRAP", "wrapped msg")
 		if wrapped.Cause != err {
 			t.Error("expected wrapped error to contain original cause")
@@ -46,4 +46,3 @@ func TestTracingUtils(t *testing.T) {
 		h.Handle(utils.ErrInternal)
 	})
 }
-

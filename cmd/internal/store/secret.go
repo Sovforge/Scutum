@@ -186,7 +186,7 @@ func (a *localKeyAdapter) Decrypt(ctx context.Context, ciphertext []byte) ([]byt
 	return gcm.Open(nil, nonce, ct, nil)
 }
 
-func (a *localKeyAdapter) Name() string { return "adapter" }
-func (a *localKeyAdapter) Wipe() {}
-func (a *localKeyAdapter) LoadMasterKey(key []byte) error { return nil }
+func (a *localKeyAdapter) Name() string                     { return "adapter" }
+func (a *localKeyAdapter) Wipe()                            {}
+func (a *localKeyAdapter) LoadMasterKey(key []byte) error   { return nil }
 func (a *localKeyAdapter) MasterKeyDigest() ([]byte, error) { return a.key[:16], nil }

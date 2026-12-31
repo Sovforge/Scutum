@@ -2,9 +2,9 @@ package tests
 
 import (
 	"encoding/base32"
+	"scutum/cmd/internal/auth"
 	"strings"
 	"testing"
-	"scutum/cmd/internal/auth"
 )
 
 func TestTOTP(t *testing.T) {
@@ -38,7 +38,7 @@ func TestTOTPUri(t *testing.T) {
 	username := "alice@example.com"
 	issuer := "Scutum"
 	uri := auth.TOTPUri(secret, username, issuer)
-	
+
 	if !strings.Contains(uri, "otpauth://totp/") {
 		t.Error("missing prefix")
 	}

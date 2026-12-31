@@ -2,8 +2,8 @@ package tests
 
 import (
 	"context"
-	"testing"
 	"scutum/cmd/internal/store"
+	"testing"
 )
 
 func TestStoreRecoveryCodes(t *testing.T) {
@@ -28,8 +28,6 @@ func TestStoreRecoveryCodes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateRecoveryCodes failed: %v", err)
 		}
-
-
 
 		count, _ := st.CountRemainingRecoveryCodes(ctx, userID)
 		if count != 3 {

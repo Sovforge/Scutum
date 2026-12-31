@@ -125,7 +125,12 @@ func readCPUStat() (cpuTimes, error) {
 			iowait:  parse(fields[5]),
 			irq:     parse(fields[6]),
 			softirq: parse(fields[7]),
-			steal:   func() uint64 { if len(fields) > 8 { return parse(fields[8]) }; return 0 }(),
+			steal: func() uint64 {
+				if len(fields) > 8 {
+					return parse(fields[8])
+				}
+				return 0
+			}(),
 		}, nil
 	}
 	return cpuTimes{}, fmt.Errorf("cpu line not found in /proc/stat")

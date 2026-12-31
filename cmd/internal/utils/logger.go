@@ -73,7 +73,7 @@ func NewSpanID() string {
 
 // ── In-memory ring buffers ────────────────────────────────────────────────────
 
-const logRingSize   = 500
+const logRingSize = 500
 const auditRingSize = 1000
 const traceRingSize = 1000
 
@@ -333,14 +333,22 @@ func (l *Logger) Audit(action string, args ...any) {
 		}
 		val := fmt.Sprintf("%v", args[i+1])
 		switch key {
-		case "method":    entry.Method = val
-		case "path":      entry.Path = val
-		case "trace_id":  entry.TraceID = val
-		case "client_ip": entry.ClientIP = val
-		case "actor":     entry.Actor = val
-		case "actor_id":  entry.ActorID = val
-		case "outcome":   entry.Outcome = val
-		default:          entry.Extra[key] = val
+		case "method":
+			entry.Method = val
+		case "path":
+			entry.Path = val
+		case "trace_id":
+			entry.TraceID = val
+		case "client_ip":
+			entry.ClientIP = val
+		case "actor":
+			entry.Actor = val
+		case "actor_id":
+			entry.ActorID = val
+		case "outcome":
+			entry.Outcome = val
+		default:
+			entry.Extra[key] = val
 		}
 	}
 	AppendAudit(entry)

@@ -2,9 +2,9 @@ package tests
 
 import (
 	"context"
+	"scutum/cmd/internal/sync"
 	"testing"
 	"time"
-	"scutum/cmd/internal/sync"
 )
 
 type mockWGChecker struct {

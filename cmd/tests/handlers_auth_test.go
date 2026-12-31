@@ -374,7 +374,6 @@ func TestAuthHandlerMFA(t *testing.T) {
 	})
 }
 
-
 func TestAuthHandlerRecoveryCodes(t *testing.T) {
 	secret := []byte("secret-key-1234567890")
 	store := &fakeUserAuthStore{userID: "uid", username: "alice"}
@@ -444,5 +443,3 @@ func TestAuthHandlerForgotPassword(t *testing.T) {
 		}
 	})
 }
-
-

@@ -31,27 +31,27 @@ func NewComplianceHandler(s complianceStore, version string) *ComplianceHandler 
 
 // CRAReport is the structured output of a CRA compliance report.
 type CRAReport struct {
-	Meta        reportMeta        `json:"meta"`
-	System      systemInfo        `json:"system"`
-	Users       userSummary       `json:"users"`
-	Mesh        meshSummary       `json:"mesh"`
-	Audit       auditSummary      `json:"audit"`
-	Security    securitySummary   `json:"security"`
-	KeyMgmt     keyMgmtStatus     `json:"key_management"`
-	Incidents   []incidentEvent   `json:"incidents"`
+	Meta      reportMeta      `json:"meta"`
+	System    systemInfo      `json:"system"`
+	Users     userSummary     `json:"users"`
+	Mesh      meshSummary     `json:"mesh"`
+	Audit     auditSummary    `json:"audit"`
+	Security  securitySummary `json:"security"`
+	KeyMgmt   keyMgmtStatus   `json:"key_management"`
+	Incidents []incidentEvent `json:"incidents"`
 }
 
 type reportMeta struct {
-	GeneratedAt time.Time `json:"generated_at"`
-	Version     string    `json:"version"`
+	GeneratedAt   time.Time  `json:"generated_at"`
+	Version       string     `json:"version"`
 	TimeRangeFrom *time.Time `json:"time_range_from,omitempty"`
 	TimeRangeTo   *time.Time `json:"time_range_to,omitempty"`
-	Standard    string    `json:"standard"`
+	Standard      string     `json:"standard"`
 }
 
 type systemInfo struct {
-	Version     string `json:"version"`
-	AuditEnabled bool  `json:"audit_enabled"`
+	Version      string `json:"version"`
+	AuditEnabled bool   `json:"audit_enabled"`
 }
 
 type userSummary struct {
@@ -66,23 +66,23 @@ type userEntry struct {
 }
 
 type meshSummary struct {
-	TotalNodes int              `json:"total_nodes"`
+	TotalNodes int                `json:"total_nodes"`
 	Nodes      []store.NodeRecord `json:"nodes"`
 }
 
 type auditSummary struct {
-	TotalEvents   int            `json:"total_events"`
-	ByOutcome     map[string]int `json:"by_outcome"`
-	ByAction      map[string]int `json:"by_action"`
-	FailedLogins  int            `json:"failed_logins"`
-	PermDenials   int            `json:"permission_denials"`
+	TotalEvents  int            `json:"total_events"`
+	ByOutcome    map[string]int `json:"by_outcome"`
+	ByAction     map[string]int `json:"by_action"`
+	FailedLogins int            `json:"failed_logins"`
+	PermDenials  int            `json:"permission_denials"`
 }
 
 type securitySummary struct {
-	MeshEncryption   string `json:"mesh_encryption"`
-	AuthMethods      []string `json:"auth_methods"`
-	RateLimitingEnabled bool `json:"rate_limiting_enabled"`
-	AuditRetentionDays int  `json:"audit_retention_days"`
+	MeshEncryption      string   `json:"mesh_encryption"`
+	AuthMethods         []string `json:"auth_methods"`
+	RateLimitingEnabled bool     `json:"rate_limiting_enabled"`
+	AuditRetentionDays  int      `json:"audit_retention_days"`
 }
 
 type keyMgmtStatus struct {

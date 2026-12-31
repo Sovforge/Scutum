@@ -32,10 +32,10 @@ type ErrorResponse struct {
 }
 
 type SuccessResponse struct {
-	Data      interface{} `json:"data,omitempty"`
-	Message  string    `json:"message,omitempty"`
-	TraceID  string    `json:"trace_id,omitempty"`
-	Time     time.Time `json:"time"`
+	Data    interface{} `json:"data,omitempty"`
+	Message string      `json:"message,omitempty"`
+	TraceID string      `json:"trace_id,omitempty"`
+	Time    time.Time   `json:"time"`
 }
 
 func (h *BaseHandler) WriteError(w http.ResponseWriter, r *http.Request, status int, err error) {
@@ -43,7 +43,7 @@ func (h *BaseHandler) WriteError(w http.ResponseWriter, r *http.Request, status 
 
 	resp := ErrorResponse{
 		Error:   err.Error(),
-		Time:   time.Now(),
+		Time:    time.Now(),
 		TraceID: trace.ID,
 	}
 
@@ -74,7 +74,7 @@ func (h *BaseHandler) WriteJSON(w http.ResponseWriter, r *http.Request, status i
 	trace, _ := utils.GetTrace(r.Context())
 
 	resp := SuccessResponse{
-		Data:     data,
+		Data:    data,
 		Time:    time.Now(),
 		TraceID: trace.ID,
 	}

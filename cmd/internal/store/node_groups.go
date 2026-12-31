@@ -12,11 +12,11 @@ type NodeLabel struct {
 }
 
 type NodeGroup struct {
-	ID          string      `json:"id"`
-	Name        string      `json:"name"`
-	Description string      `json:"description"`
-	Members     []string    `json:"members,omitempty"`
-	CreatedAt   time.Time   `json:"created_at"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Members     []string  `json:"members,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 func (s *Store) SetNodeLabels(ctx context.Context, nodeID string, labels map[string]string) error {

@@ -59,13 +59,13 @@ func (h *SCIMHandler) AuthMiddleware(next http.Handler) http.Handler {
 func (h *SCIMHandler) HandleServiceProviderConfig(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/scim+json")
 	json.NewEncoder(w).Encode(map[string]any{
-		"schemas": []string{"urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"},
-		"patch":   map[string]any{"supported": true},
-		"bulk":    map[string]any{"supported": false},
-		"filter":  map[string]any{"supported": true, "maxResults": 200},
+		"schemas":        []string{"urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"},
+		"patch":          map[string]any{"supported": true},
+		"bulk":           map[string]any{"supported": false},
+		"filter":         map[string]any{"supported": true, "maxResults": 200},
 		"changePassword": map[string]any{"supported": false},
-		"sort":    map[string]any{"supported": false},
-		"etag":    map[string]any{"supported": false},
+		"sort":           map[string]any{"supported": false},
+		"etag":           map[string]any{"supported": false},
 		"authenticationSchemes": []map[string]any{{
 			"type": "oauthbearertoken", "name": "OAuth Bearer Token", "primary": true,
 		}},

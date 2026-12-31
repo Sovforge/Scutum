@@ -209,7 +209,7 @@ func TestHandleMeshSummary(t *testing.T) {
 	dump := fmt.Sprintf("wg0\tprivate\tpublic\t51820\n"+
 		"pub1\tpsk1\tend1\t10.0.0.1/32\t%d\t100\t200\t0\n"+ // healthy
 		"pub2\tpsk2\tend2\t10.0.0.2/32\t%d\t100\t200\t0\n", // stale
-		now-10, // 10s ago
+		now-10,  // 10s ago
 		now-500, // 500s ago (>180s)
 	)
 
@@ -238,4 +238,3 @@ func TestHandleMeshSummary(t *testing.T) {
 		t.Errorf("expected 1 degraded, got %d", res["degraded"])
 	}
 }
-

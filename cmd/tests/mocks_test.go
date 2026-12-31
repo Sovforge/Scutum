@@ -35,7 +35,6 @@ func (m *mockKMS) MasterKeyDigest() ([]byte, error) {
 	return mac.Sum(nil), nil
 }
 
-
 type mockSecretStore struct {
 	reEncrypted bool
 }

@@ -609,4 +609,3 @@ func TestStoreTOTP(t *testing.T) {
 		t.Error("expected TOTP to be enabled")
 	}
 }
-

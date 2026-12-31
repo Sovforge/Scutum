@@ -1217,5 +1217,3 @@ func TestDockerHandlerListAndInspect(t *testing.T) {
 		}
 	})
 }
-
-

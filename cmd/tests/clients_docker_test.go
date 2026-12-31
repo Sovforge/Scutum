@@ -3,8 +3,8 @@ package tests
 import (
 	"net/http"
 	"net/http/httptest"
-	"testing"
 	"scutum/cmd/internal/clients"
+	"testing"
 )
 
 func TestDockerClient(t *testing.T) {

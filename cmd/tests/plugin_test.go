@@ -117,7 +117,6 @@ func TestRouteRegistrar(t *testing.T) {
 	})
 }
 
-
 // createMinimalWASM creates the smallest possible valid WASM v1 binary.
 // This allows rt.Load and rt.CompileModule to succeed.
 func createMinimalWASM(t *testing.T) string {

@@ -4,8 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"sync"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -647,16 +647,16 @@ func (s *Store) ListNodes(ctx context.Context) ([]NodeRecord, error) {
 
 // NodeStatRecord is one row from the node_stats table.
 type NodeStatRecord struct {
-	ID          string  `json:"id"`
-	CPUPercent  float64 `json:"cpu_percent"`
-	MemUsed     uint64  `json:"mem_used"`
-	MemTotal    uint64  `json:"mem_total"`
-	DiskUsed    uint64  `json:"disk_used"`
-	DiskTotal   uint64  `json:"disk_total"`
-	Load1       float64 `json:"load_1"`
-	Load5       float64 `json:"load_5"`
-	Load15      float64 `json:"load_15"`
-	RecordedAt  string  `json:"recorded_at"`
+	ID         string  `json:"id"`
+	CPUPercent float64 `json:"cpu_percent"`
+	MemUsed    uint64  `json:"mem_used"`
+	MemTotal   uint64  `json:"mem_total"`
+	DiskUsed   uint64  `json:"disk_used"`
+	DiskTotal  uint64  `json:"disk_total"`
+	Load1      float64 `json:"load_1"`
+	Load5      float64 `json:"load_5"`
+	Load15     float64 `json:"load_15"`
+	RecordedAt string  `json:"recorded_at"`
 }
 
 // SaveNodeStats inserts a stats row and prunes entries older than 24 hours.
