@@ -20,10 +20,24 @@ type jwtPayload struct {
 	Username string `json:"username"`
 	Exp      int64  `json:"exp"`
 	Iat      int64  `json:"iat"`
+	Scope    string `json:"scope,omitempty"`
+}
+
+// ScopeMFASetup marks a session that may only set up MFA: issued at login
+// when the cluster requires MFA and the user hasn't enabled it yet.
+const ScopeMFASetup = "mfa_setup"
+
+// IssueScopedJWT is IssueJWT for a session limited to scope.
+func IssueScopedJWT(userID, username string, secret []byte, ttl time.Duration, scope string) (string, error) {
+	return issueJWT(userID, username, secret, ttl, scope)
 }
 
 // IssueJWT creates a signed HS256 JWT for the given user.
 func IssueJWT(userID, username string, secret []byte, ttl time.Duration) (string, error) {
+	return issueJWT(userID, username, secret, ttl, "")
+}
+
+func issueJWT(userID, username string, secret []byte, ttl time.Duration, scope string) (string, error) {
 	header, err := jsonBase64(jwtHeader{Alg: "HS256", Typ: "JWT"})
 	if err != nil {
 		return "", err
@@ -35,6 +49,7 @@ func IssueJWT(userID, username string, secret []byte, ttl time.Duration) (string
 		Username: username,
 		Exp:      now.Add(ttl).Unix(),
 		Iat:      now.Unix(),
+		Scope:    scope,
 	})
 	if err != nil {
 		return "", err
@@ -76,6 +91,7 @@ func ValidateJWT(token string, secret []byte) (Claims, error) {
 		UserID:   payload.Sub,
 		Username: payload.Username,
 		Expires:  time.Unix(payload.Exp, 0),
+		Scope:    payload.Scope,
 	}, nil
 }
 

@@ -67,6 +67,10 @@ async function request<T>(path: string, init?: RequestInit, nodeTarget?: Record<
         message = text.trim()
       }
     }
+    // The cluster requires MFA and this session may only set it up.
+    if (res.status === 403 && message === 'mfa_setup_required' && window.location.pathname !== '/account') {
+      window.location.assign('/account')
+    }
     throw new ApiError(res.status, message)
   }
 
@@ -1619,7 +1623,9 @@ export function setupMfa(): Promise<{ secret: string; uri: string; qr_code: stri
   return post('/auth/mfa/setup')
 }
 
-export function enableMfa(code: string): Promise<{ enabled: boolean }> {
+// token is set when the session could only set up MFA (the cluster requires
+// it): the response carries a full session to continue with.
+export function enableMfa(code: string): Promise<{ enabled: boolean; token?: string }> {
   return post('/auth/mfa/enable', { code })
 }
 

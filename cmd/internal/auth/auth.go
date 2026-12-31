@@ -26,6 +26,8 @@ type Claims struct {
 	UserID   string
 	Username string
 	Expires  time.Time
+	// Scope limits what the session may do; empty means unrestricted.
+	Scope string
 }
 
 // HashPassword hashes a plaintext password using argon2id.

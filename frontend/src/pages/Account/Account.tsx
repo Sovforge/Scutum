@@ -20,6 +20,7 @@ import {
   enableMfa,
   getMe,
   getMfaStatus,
+  setToken,
   getRecoveryCodeStatus,
   listTokens,
   regenerateRecoveryCodes,
@@ -189,7 +190,8 @@ function Account() {
     setMfaBusy(true)
     setMfaError('')
     try {
-      await enableMfa(mfaCode.trim())
+      const res = await enableMfa(mfaCode.trim())
+      if (res.token) setToken(res.token)
       setMfaEnabled(true)
       cancelMfaSetup()
       toast('Two-factor authentication enabled')

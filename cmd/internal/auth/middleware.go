@@ -32,6 +32,15 @@ var publicRoutes = map[string]bool{
 	"POST /setup":       true,
 }
 
+// mfaSetupRoutes are all a ScopeMFASetup session may call: enough to set up
+// and enable MFA on the Account page.
+var mfaSetupRoutes = map[string]bool{
+	"GET /auth/me":          true,
+	"GET /auth/mfa/status":  true,
+	"POST /auth/mfa/setup":  true,
+	"POST /auth/mfa/enable": true,
+}
+
 // hubHMACKey is set once at startup via SetHubHMACKey.
 var hubHMACKey []byte
 
@@ -88,6 +97,12 @@ func Middleware(store Store, jwtSecret []byte) func(http.Handler) http.Handler {
 					ClientIP: r.RemoteAddr,
 				})
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if claims.Scope == ScopeMFASetup && !mfaSetupRoutes[r.Method+" "+path] {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				w.Write([]byte(`{"error":"mfa_setup_required"}`))
 				return
 			}
 			if claims.UserID != "hub" {
