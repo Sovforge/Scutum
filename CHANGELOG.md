@@ -8,6 +8,75 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- **SSO can no longer take over accounts** (#140). A first SSO login was linked to the local account with the same email without checking that the provider had verified it, so anyone who could claim an admin's address at the identity provider could sign in as that admin. Linking now requires a verified email. The OAuth state is also tied to the browser (login CSRF), and GitHub API errors are checked.
+- **Users deactivated through SCIM, or deleted, lose access** (#145). Their sessions, API keys and password login kept working. The API now checks on every request that the user exists and is active.
+- **GitOps no longer leaks repository tokens** (#146). Tokens were embedded in the clone URL: visible in the process list, stored in plaintext in `.git/config`, and echoed into sync errors.
+- **"Require MFA" is enforced by the API**, not only in the browser (#153). A user without MFA gets a session that can only set it up.
+- **SSO follows the same MFA rules as password login** (#157). Users with TOTP skipped the code, and "Require MFA" was bypassed for SSO. Users disabled through SCIM are refused at the SSO callback.
+- **Public endpoints hardened after a full review** (#156):
+  - Self-registration (`POST /auth/register`) is removed.
+  - First-run setup needs a one-time setup code (`SETUP_CODE`, or one printed in the log).
+  - The first admin's recovery codes are shown during setup.
+  - Forgot-password only accepts a recovery code.
+  - Failed logins back off and then lock the account until an admin unlocks it, which sets a new password.
+  - Rate limits can no longer be bypassed with a spoofed `X-Forwarded-For` (see `TRUSTED_PROXIES`).
+  - `/api/metrics` can require a token (`METRICS_TOKEN`).
+  - `/system/tls-mode` requires `admin:read`.
+- **Losing the local KMS key no longer destroys data** (#155). Scutum silently generated a new key and overwrote the sync HMAC key, making everything sealed with the old key unreadable. It now starts in recovery mode, where at least two users with the new `recovery:holder` permission (role `key-holder`) each enter their key share to restore the key.
+- **mTLS works between nodes** (#158). With `CA_CERT_FILE` set, the hub couldn't reach its Remotes: no client certificate was presented, and host names were checked against mesh IPs. Mesh calls now present the node's certificate and check that the peer's certificate chains to the CA.
+- **No unencrypted database copy is left behind** (#158). Converting to encrypted SQLite kept `scutum.db.pre-encryption`. The plaintext is now deleted once the encrypted copy passes an integrity check and holds every row. Leftovers from older versions are deleted on the next start.
+- **Kubernetes pod terminals are audited** (`TERMINAL_SESSION_STARTED`), like Docker ones (#157).
+
+### Added
+- **Any ACME CA** (#150): `ACME_DIRECTORY_URL` (ZeroSSL, step-ca, an internal CA) and `ACME_CA_FILE` to trust the CA's own certificate.
+- **Key holders** (#155): the `recovery:holder` permission and `key-holder` role, and the key-recovery page (`/recover-key`).
+- **Sign-in protection** (#156): account lockout with admin unlock (`POST /users/{id}/unlock`), plus `SETUP_CODE`, `TRUSTED_PROXIES` and `METRICS_TOKEN`.
+- `WG_PUBLIC_ENDPOINT` for the address Remotes dial for WireGuard, when it differs from the API's (Helm, NodePort) (#152).
+- Release images publish the Kubernetes operator as `ghcr.io/sovforge/scutum-operator` (#151).
+
+### Fixed
+- **Backups:**
+  - SQLite restores restore now. The server kept writing to the old file, so a restore reported success and changed nothing.
+  - Backups work on PostgreSQL and MySQL. (#142)
+- **MySQL:** Scutum couldn't start on MySQL at all, and PostgreSQL user, role and alert queries failed (#144). Log and trace times keep fractions of a second, so entries stay in order (#157).
+- **GitOps:**
+  - Works in the image: `git` was missing (#146).
+  - `secret://` references in GitOps manifests are resolved against the hub's secrets (#158).
+  - Syncs of one source no longer run concurrently, and a failed apply records the command output (#158).
+- **Federation:**
+  - Traffic crosses between federated meshes; routes were never added.
+  - Peers are restored after a restart.
+  - Status reflects the WireGuard handshake.
+  - Nodes behind federated hubs reach each other. (#147, #148)
+- **Plugins** and their key-value data survive restarts and upgrades (#149).
+- **ACME:** HTTP-01 works when the CA sends `Host: name:80`, and the HTTPS redirect keeps a non-443 port (#150).
+- **Kubernetes operator:**
+  - It can be installed, and the README examples match the CRDs.
+  - Hubs no longer fail with an RBAC escalation error.
+  - It passes the setup code. (#151, #156)
+- **Helm:**
+  - The default install no longer crash-loops (the probes used HTTP with TLS on).
+  - `helm upgrade` applies config changes.
+  - Remotes can join a chart install. (#152)
+- **Network policies** are enforced in the image (`iptables` was missing), and replies on allowed connections are no longer dropped (#154).
+- **Webhooks and monitoring:**
+  - `node.offline`/`node.online` fire for Remotes that join after startup.
+  - `healer.service_restart` fires: the healer now watches `wg0` and rebuilds it if it disappears. (#157)
+- **Audit forwarding** sends each entry once, oldest first, and retries while the receiver is down. Before, it resent the newest 500 entries every 30 s. CEF is sent as `text/plain`. (#157)
+- **Kubernetes:**
+  - Apply YAML and GitOps use server-side apply. They needed a `kubectl` the image didn't have.
+  - The pod terminal shows output.
+  - The event stream no longer gets 403. (#157)
+- **The web UI's TOTP login works**; the code prompt never appeared (#156).
+- **Smaller fixes:**
+  - The CSV audit export includes actor and outcome.
+  - The compliance report shows the real version.
+  - Finishing setup is audited. (#157)
+
+### Removed
+- `POST /auth/register` (#156). Accounts are created by an admin, SCIM or a first SSO login.
+
 ---
 
 ## [0.3.0] — 2026-12-28
