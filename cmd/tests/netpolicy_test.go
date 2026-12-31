@@ -58,6 +58,11 @@ func TestNetpolicyApplyHooksChainOnce(t *testing.T) {
 	if !strings.Contains(full, "-F SCUTUM_POLICY") {
 		t.Errorf("expected flush, got:\n%s", full)
 	}
+	// Replies to allowed connections must pass before any deny rule, or
+	// "deny A -> B" would also stop B from reaching A.
+	if !strings.Contains(full, "-A SCUTUM_POLICY -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN") {
+		t.Errorf("expected the established-connections rule, got:\n%s", full)
+	}
 	// With no rules and defaultDeny=false, nothing else should touch FORWARD
 	// or any interface other than wg0 — confirms the "never lock out the
 	// hub" scoping.

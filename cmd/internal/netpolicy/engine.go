@@ -105,6 +105,12 @@ func Apply(runner Runner, iface string, rules []Rule, defaultDeny bool) error {
 	if out, err := runner.CombinedOutput("iptables", "-F", ChainName); err != nil {
 		return fmt.Errorf("flush %s: %w: %s", ChainName, err, out)
 	}
+	// Policies decide who may open a connection, not who may answer one:
+	// replies to allowed traffic pass first. Without this, "deny A -> B"
+	// also dropped B's replies to A, so B could no longer reach A either.
+	if out, err := runner.CombinedOutput("iptables", "-A", ChainName, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "RETURN"); err != nil {
+		return fmt.Errorf("apply established-connections rule: %w: %s", err, out)
+	}
 
 	for _, rule := range rules {
 		for _, args := range rule.iptablesArgs() {
