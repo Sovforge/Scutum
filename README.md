@@ -469,17 +469,33 @@ Afterwards, rotate the key (Settings → Recovery) so the shares used are retire
 
 ---
 
-## 💎 Scutum vs. The World: Why Self-Host Your Control Plane?
+## 💎 Scutum vs. The World
 
-Tailscale and Headscale are fantastic for secure network overlays. However, they are primarily network-focused. You still need separate tools for deploying applications, managing state, and collecting telemetry. **Scutum is an orchestration-first platform.** It integrates networking, workload deployment, state management, and observability into a true **"Single Pane of Glass"** experience, all within your control.
+Scutum manages Docker/Podman hosts and Kubernetes clusters over its own WireGuard mesh, from a control plane you host. It was built to manage machines **without SSH**, including immutable systems like ZimaOS, where you can't (or shouldn't) log in and change the host. Here is how it compares, including where the alternatives are stronger.
 
-### vs. Nomad / Kubernetes (Orchestration)
-Kubernetes is the industry standard for cloud-native orchestration but comes with significant operational overhead (ETCD, complex control plane networking, Ingress controllers). Nomad offers simplicity but still requires external components for networking and state. **Scutum is a single binary** that provides GitOps-driven OCI and Kubernetes deployment, making it ideal for edge, private-network, or sovereign infrastructure where simplicity and self-containment are paramount.
+### vs. Portainer
+Portainer is the closest match: a web UI for containers and Kubernetes across many machines. It reaches them through an agent port or its Edge agent tunnel. Scutum connects every node over an encrypted WireGuard mesh with NAT traversal, so nothing has to be exposed, and nodes behind NAT can still reach each other. Built in, and not part of Portainer CE: network policies between nodes, KMS-sealed secrets with multi-person key recovery, `secret://` references in deployments, audit forwarding to a SIEM, SCIM provisioning, MFA enforced by the API, and an EU CRA compliance report.
 
-Manual VPN configurations are secure but quickly become an operational nightmare at scale. Managing peer keys, IP addresses, and routing tables for dozens or hundreds of nodes is time-consuming and error-prone. **Scutum automates the P2P overlay** with built-in key management and peer configuration, while strictly enforcing manual enrollment for security. This gives you the security of a manually configured setup with the agility and scalability of a modern mesh controller.
+*Where Portainer is ahead:* a more mature and broader UI, Docker Swarm support, app templates, and years of production use with a large community.
+
+### vs. Coolify / Dokploy
+These are self-hosted PaaS tools: push to git and get a running app with a domain and TLS. They manage your servers over **SSH as root**. Scutum needs no SSH: each node runs a Scutum Remote and joins the mesh with a one-time token. It is also much lighter. One 123 MB image serves as both hub and Remote and uses about 20 MB of RAM when idle. Coolify's images add up to about 2 GB and it asks for 2 GB of RAM (measured December 2026).
+
+*Where they're ahead:* they build apps from source, set up domains and TLS for your apps through a reverse proxy, and offer one-click databases with backups. Scutum deploys images, Compose stacks and Kubernetes manifests; routing a domain to an app is up to you for now.
+
+### vs. Tailscale / Headscale
+Tailscale and Headscale are excellent network overlays, but they stop at the network: deploying workloads, managing secrets and collecting telemetry need other tools. Scutum combines the mesh with deployment, secrets, policies and observability in one control plane you host.
+
+### vs. Manual WireGuard / VPN
+A hand-built WireGuard setup is secure, but managing keys, addresses and routes for dozens of nodes is slow and error-prone. Scutum generates and distributes keys and peer configuration, tries direct paths between nodes and falls back to relaying through the hub. Nodes join with **one-time join tokens**. You can require an **admin's approval** before a node gets a tunnel, or **enroll nodes manually** (required when the hub demands client certificates).
+
+### vs. Kubernetes / Nomad
+Kubernetes and Nomad are schedulers: they place workloads, move them when a node fails, and balance traffic between replicas. Scutum is not a scheduler. It deploys a workload to the node(s) you or a placement policy choose, at deploy time, and does not move it if that node goes down. In return there is no etcd, control-plane networking or ingress controller to run. For a fleet of independent machines (edge sites, branch offices, homelabs, NAS boxes) that is often all you need. If you already run Kubernetes, Scutum can run inside the cluster (Helm chart or operator) and manage its workloads next to your other machines.
 
 ### vs. Cloud-Managed Orchestration (e.g., AWS ECS, Azure Container Apps)
-Cloud-managed services offer convenience but introduce vendor lock-in, reliance on SaaS control planes, and often opaque telemetry. Your data and control plane reside on someone else's infrastructure. **Scutum brings the entire control plane within your perimeter.** It eliminates all cloud dependencies, ensuring full data sovereignty, no internet dependency, and complete control over your infrastructure's operational data.
+Cloud services are convenient but tie you to a vendor and its control plane, and your operational data lives on its infrastructure. **Scutum keeps the entire control plane inside your perimeter.** It needs no cloud account and no internet connection to run (your workloads and features like ACME or cloud SSO still need whatever access they need), and every log, trace and audit record stays with you.
+
+---
 
 ## 🚀 Getting Started
 
