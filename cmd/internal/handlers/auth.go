@@ -178,7 +178,16 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		ttl = time.Duration(settings.AuthSessionTimeoutMin) * time.Minute
 	}
 
-	token, err := auth.IssueJWT(id, req.Username, h.jwtSecret, ttl)
+	// The cluster requires MFA and this user hasn't set it up: the session
+	// can only set up MFA (enforced by the auth middleware), not use the
+	// rest of the API. Enabling MFA returns a full session.
+	mfaSetupRequired := settings.AuthRequireMFA && !totpEnabled
+	var token string
+	if mfaSetupRequired {
+		token, err = auth.IssueScopedJWT(id, req.Username, h.jwtSecret, 30*time.Minute, auth.ScopeMFASetup)
+	} else {
+		token, err = auth.IssueJWT(id, req.Username, h.jwtSecret, ttl)
+	}
 	if err != nil {
 		http.Error(w, "failed to issue token", http.StatusInternalServerError)
 		return
@@ -189,12 +198,10 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 	resp := map[string]interface{}{"token": token}
 	// Cluster policy requires MFA but this user hasn't set it up yet. They
-	// authenticated correctly, so still let them in — mfa_setup_required
-	// tells the frontend to gate the rest of the app behind the Account
-	// page's MFA setup flow rather than locking them out entirely, which
-	// would risk no admin ever being able to log back in and turn the
-	// policy back off.
-	if settings.AuthRequireMFA && !totpEnabled {
+	// authenticated correctly, so they get in, but only far enough to set
+	// up MFA, rather than being locked out entirely, which would risk no
+	// admin ever being able to log back in and turn the policy back off.
+	if mfaSetupRequired {
 		resp["mfa_setup_required"] = true
 	}
 
@@ -346,8 +353,20 @@ func (h *AuthHandler) HandleMFAEnable(w http.ResponseWriter, r *http.Request) {
 	base := NewBaseHandler(nil)
 	base.Audit("MFA_ENABLED", r, "actor_id", claims.UserID)
 
+	resp := map[string]any{"enabled": true}
+	// A setup-only session becomes a full one now that MFA is on: the user
+	// just proved the second factor.
+	if claims.Scope == auth.ScopeMFASetup {
+		ttl := 24 * time.Hour
+		if settings, err := h.store.GetSystemSettings(r.Context()); err == nil && settings.AuthSessionTimeoutMin > 0 {
+			ttl = time.Duration(settings.AuthSessionTimeoutMin) * time.Minute
+		}
+		if token, err := auth.IssueJWT(claims.UserID, claims.Username, h.jwtSecret, ttl); err == nil {
+			resp["token"] = token
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]bool{"enabled": true})
+	json.NewEncoder(w).Encode(resp)
 }
 
 // HandleMFADisable verifies a TOTP code then disables MFA.
