@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Kubernetes pod terminals are audited** (`TERMINAL_SESSION_STARTED`), like Docker ones (#157).
 
 ### Added
+- **End-to-end tests in CI** (`e2e/`, `.github/workflows/e2e.yml`). They run on every pull request and nightly: real hub and Remote containers from the built image, a real WireGuard mesh, driven through the API. They cover setup and auth, join tokens and tunnels, relayed requests, network policies, the healer, node approval, mTLS between nodes, `secret://` in Compose, encrypted SQLite conversion, audit forwarding, and PostgreSQL/MySQL.
 - **Any ACME CA** (#150): `ACME_DIRECTORY_URL` (ZeroSSL, step-ca, an internal CA) and `ACME_CA_FILE` to trust the CA's own certificate.
 - **Key holders** (#155): the `recovery:holder` permission and `key-holder` role, and the key-recovery page (`/recover-key`).
 - **Sign-in protection** (#156): account lockout with admin unlock (`POST /users/{id}/unlock`), plus `SETUP_CODE`, `TRUSTED_PROXIES` and `METRICS_TOKEN`.
