@@ -81,6 +81,36 @@ go test ./cmd/tests/... -run TestHandleMeshSummary
 
 ---
 
+## End-to-End Tests (`e2e/`)
+
+`e2e/` starts real Scutum containers from the built image, connects them with a real WireGuard mesh, and drives them through the HTTP API the way a user or the UI does. It catches what unit tests can't: binaries missing from the image, TLS between nodes, the mesh itself, the database drivers. CI runs it on every pull request into `develop` or `main` and nightly (`.github/workflows/e2e.yml`).
+
+| Test | What it covers |
+|------|----------------|
+| `TestSetupAndAuth` | Setup code, recovery codes and shares, no second setup, no self-registration, 401/403 permissions, login backoff, metrics |
+| `TestAuditForwarding` | Audit entries reach a SIEM forwarder exactly once, across rounds |
+| `TestMesh` | Join tokens, tunnels hub↔Remote and Remote↔Remote, requests relayed through the hub, a one-way network policy, the healer rebuilding `wg0`, `node.enrolled` / `healer.service_restart` webhooks |
+| `TestNodeApproval` | Pending Remotes get no tunnel; approved ones do; rejected ones are removed |
+| `TestMTLS` | `CA_CERT_FILE`: clients without a certificate are refused, join tokens are off, a manually enrolled Remote is reachable through the hub |
+| `TestComposeSecretReference` | `secret://` in a Compose deploy resolves, unknown names fail, access is audited |
+| `TestEncryptedSQLiteConversion` | `DB_ENCRYPTION=true` converts an existing database, keeps the data, leaves no plaintext |
+| `TestDatabases` | PostgreSQL 17 and MySQL 8.4: setup, data and lockout state survive a restart |
+
+### Running
+
+The tests need Docker; the containers get `NET_ADMIN` and `/dev/net/tun` for WireGuard. Build the image first:
+
+```bash
+docker build -t scutum:e2e .
+go test -tags e2e ./e2e/ -v -timeout 30m -parallel 3
+```
+
+`SCUTUM_E2E_IMAGE` selects another image. Every test runs in its own Docker network and removes its containers, volumes and network when it ends; when a test fails, the last log lines of its containers are printed. The build tag keeps these tests out of a plain `go test ./...`.
+
+Add a test here for every bug that unit tests couldn't have caught.
+
+---
+
 ## End-to-End Mesh Test
 
 `mesh-test.sh` in the repo root builds and runs a two-node mesh (hub + edge) entirely in Docker, then exercises it through four chaos stages:

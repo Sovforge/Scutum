@@ -1,0 +1,69 @@
+name: E2E
+
+# End-to-end tests: build the image, start real hubs and Remotes in Docker
+# with a WireGuard mesh between them, and drive them through the API
+# (e2e/). They catch what unit tests can't — missing binaries in the image,
+# TLS between nodes, the mesh, the database drivers.
+
+on:
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+  # Nightly, so regressions from dependency or base-image updates show up
+  # even when nothing is merged.
+  schedule:
+    - cron: '30 2 * * *'
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: E2E (Docker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # WireGuard in the containers uses the host kernel module when it is
+      # there (wireguard-go otherwise, via /dev/net/tun).
+      - name: Load the WireGuard module
+        run: sudo modprobe wireguard || echo "no kernel module; containers fall back to wireguard-go"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: scutum:e2e
+          cache-from: type=gha,scope=e2e
+          cache-to: type=gha,mode=max,scope=e2e
+
+      - name: Pull helper images
+        run: |
+          for i in alpine:3.21 postgres:17-alpine mysql:8.4; do docker pull -q "$i" & done
+          wait
+
+      - name: Run the end-to-end tests
+        # bash (not the default sh) so pipefail keeps go test's exit code
+        # through tee.
+        shell: bash
+        env:
+          SCUTUM_E2E_IMAGE: scutum:e2e
+        run: go test -tags e2e ./e2e/ -v -timeout 35m -parallel 3 2>&1 | tee e2e.log
+
+      - name: Upload the log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-log
+          path: e2e.log
+          retention-days: 7
