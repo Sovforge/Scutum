@@ -35,6 +35,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `WG_PUBLIC_ENDPOINT` for the address Remotes dial for WireGuard, when it differs from the API's (Helm, NodePort) (#152).
 - Release images publish the Kubernetes operator as `ghcr.io/sovforge/scutum-operator` (#151).
 
+### Changed
+- **README: the comparison section is rewritten and the table of contents works.**
+  - The section now compares Scutum with Portainer and Coolify/Dokploy, says where each is stronger, and leads with managing machines without SSH.
+  - It no longer claims Scutum "strictly enforces manual enrollment" (Remotes join with one-time tokens, and approval is optional), or that Scutum replaces a scheduler like Kubernetes or Nomad.
+  - The table of contents links didn't match GitHub's heading anchors; all of them work now.
+
 ### Fixed
 - **Backups:**
   - SQLite restores restore now. The server kept writing to the old file, so a restore reported success and changed nothing.
